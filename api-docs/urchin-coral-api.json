@@ -1,0 +1,3167 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Coral API",
+    "description": "Coral is an API for Hypixel player data and the Urchin cheater blacklist.\n\n## Base URL\n\n```\nhttps://api.urchin.gg\n```\n\nEvery endpoint here lives under `/v3`.\n\n## Authentication\n\nEvery request requires an API key. Send it in the `X-API-Key` header, or as a `key` query parameter where setting a header is impractical:\n\n```\nX-API-Key: <your-key>\n```\n```\n?key=<your-key>\n```\n\nMinecraft mods can sign in with the player's account instead. Request a challenge from `POST /v3/auth/minecraft/challenge`, pass its `server_id` to Mojang's `joinServer`, then exchange it at `POST /v3/auth/minecraft` for a token sent as `Authorization: Bearer <token>`. A token lasts 24 hours and reaches tag lookups and, for accounts linked to an Urchin member, tag writes.\n\nA personal key is issued through the Discord bot and carries the access rank of your Urchin account. A developer key carries an explicit set of permissions: Player Data, Hypixel, and All Sessions. Each endpoint states the rank or permission it requires. An endpoint without such a note accepts any valid key. A locked key is rejected with a 403, and a missing or unknown key returns a 401.\n\n## Rate limits\n\nEach key is rate limited within a rolling five-minute window. A personal key allows 600 requests per window, while a developer key uses the limit assigned when it was issued. Once that limit is reached, further requests receive a 429 response until the window resets. Blacklist writes count against a separate per-account allowance that is determined by your rank.\n\n## Players and timestamps\n\nEndpoints that accept a player take a UUID, with or without dashes, or a username that is resolved through Mojang. Timestamps are returned as Unix milliseconds, usually accompanied by a human-readable form.\n\n## Errors\n\nErrors are returned as JSON with a single `error` field:\n\n```json\n{ \"error\": \"player not found\" }\n```\n\n| Status | Meaning |\n| --- | --- |\n| 400 | The request is malformed, such as a bad parameter, body, or identifier. |\n| 401 | The API key is missing or unrecognized. |\n| 403 | The key is locked, or your rank or permission is insufficient. |\n| 404 | No resource matches the request. |\n| 409 | The request conflicts with the current state, such as a tag the player already has. |\n| 429 | You have exceeded your rate limit. |\n| 502 | Hypixel or Mojang returned an upstream error. |\n| 503 | A service that Coral depends on is unavailable. |\n\n## Machine-readable docs\n\nThe complete OpenAPI specification is available at `https://api.urchin.gg/openapi.json`. For a concise plain-text summary intended for language models, see `https://api.urchin.gg/llms.txt`.\n",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "servers": [
+    {
+      "url": "https://api.urchin.gg",
+      "description": "Production"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Service is healthy",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "503": {
+            "description": "Service is degraded",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/auth/minecraft": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "operationId": "sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; send `token` as `Authorization: Bearer <token>` for 24 hours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The challenge is unknown, expired, or Mojang has no record of the join",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This Minecraft account is blocked from signing in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Mojang could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/auth/minecraft/challenge": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "operationId": "challenge",
+        "responses": {
+          "200": {
+            "description": "Challenge issued; pass `server_id` to Mojang's `joinServer` within a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many challenges from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/cubelify": {
+      "get": {
+        "tags": [
+          "Cubelify"
+        ],
+        "description": "Returns a player's blacklist tags in the format expected by the Cubelify overlay: a score and a styled list. Authenticate with a personal key passed in the `key` query parameter. Errors are also returned with a 200 status and an error tag, so that the overlay can display them inline, except a `uuid` that is not a player's (NPCs and nicked players have version 1 or 2 UUIDs), which is rejected with a 400.",
+        "operationId": "get_cubelify",
+        "parameters": [
+          {
+            "name": "uuid",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sources",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cubelify data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CubelifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The uuid is not a player's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CubelifyResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/guild/sessions/custom": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Returns everything that changed for a guild since a starting point that you specify. Provide exactly one of `duration` (for example `48h`, `10d`, or `2w`) or `from` (a Unix millisecond timestamp or RFC 3339 string). You must be linked to an account in the guild.",
+        "operationId": "guild_custom",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "duration",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/guild/sessions/daily": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Returns everything that changed for a guild over the period: guild-level stats (experience, level, roster), each member's rank/roster changes, and each member's GEXP for the period broken down by day. You must be linked to an account in the guild.",
+        "operationId": "guild_daily",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSessionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/guild/sessions/monthly": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Returns everything that changed for a guild over the period: guild-level stats (experience, level, roster), each member's rank/roster changes, and each member's GEXP for the period broken down by day. You must be linked to an account in the guild.",
+        "operationId": "guild_monthly",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSessionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/guild/sessions/snapshots": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Lists a guild's snapshot timestamps, or returns a single snapshot in full when `at` is provided. Use `before` and `after` to bound the list; each accepts a Unix millisecond timestamp or an RFC 3339 string. You must be linked to an account in the guild.",
+        "operationId": "guild_snapshots",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSnapshotListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/guild/sessions/weekly": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Returns everything that changed for a guild over the period: guild-level stats (experience, level, roster), each member's rank/roster changes, and each member's GEXP for the period broken down by day. You must be linked to an account in the guild.",
+        "operationId": "guild_weekly",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSessionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/guild/sessions/yearly": {
+      "get": {
+        "tags": [
+          "Guild"
+        ],
+        "description": "Returns everything that changed for a guild over the period: guild-level stats (experience, level, roster), each member's rank/roster changes, and each member's GEXP for the period broken down by day. You must be linked to an account in the guild.",
+        "operationId": "guild_yearly",
+        "parameters": [
+          {
+            "name": "guild",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildSessionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/hypixel/guild": {
+      "get": {
+        "tags": [
+          "Hypixel"
+        ],
+        "description": "Returns Hypixel's guild payload unchanged, wrapped in a `guild` field. Look up a guild by `id`, by `player` (a member's UUID or username), or by `name` (the guild's name). Set `max_cache_age` (for example `5m`, `1h`, or a number of seconds) to serve the latest stored guild within that age instead of calling Hypixel, and to fall back to it when Hypixel is unreachable; such responses set `stale` to true. Requires the `Hypixel` permission or an Admin key.",
+        "operationId": "guild",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "Guild id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "player",
+            "in": "query",
+            "description": "A member's UUID or username",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Guild name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_cache_age",
+            "in": "query",
+            "description": "Accept the latest stored guild up to this age (e.g. `5m`, `1h`, `30s`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw Hypixel guild payload",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "External API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/hypixel/player": {
+      "get": {
+        "tags": [
+          "Hypixel"
+        ],
+        "description": "Returns Hypixel's player payload unchanged, wrapped in a `player` field. Look up a player by `player`. Set `max_cache_age` (for example `5m`, `1h`, or a number of seconds) to serve a stored snapshot within that age instead of calling Hypixel, and to fall back to the latest snapshot when Hypixel is unreachable; such responses set `stale` to true. Use `/v3/player/profile` instead unless you specifically require the unmodified response. Requires the `Hypixel` permission or an Admin key.",
+        "operationId": "player",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_cache_age",
+            "in": "query",
+            "description": "Accept a stored snapshot up to this age (e.g. `5m`, `1h`, `30s`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw Hypixel player payload",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Player not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "External API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/body": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "description": "Renders a player's full body as a PNG. Requires the `Player Data` permission or an Admin key.",
+        "operationId": "player_body",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "Output width (default 400)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "description": "Output height (default 600)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rendered player body PNG",
+            "content": {
+              "image/png": {}
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Skin not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Skin rendering unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/face": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "description": "Renders a player's face as a PNG. Requires the `Player Data` permission or an Admin key.",
+        "operationId": "player_face",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Face size in pixels (default 128, max 512)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rendered player face PNG",
+            "content": {
+              "image/png": {}
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Skin not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Skin rendering unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/lock": {
+      "post": {
+        "tags": [
+          "Blacklist"
+        ],
+        "description": "Locks a player so that no tag can be added or modified until the lock is lifted. Requires the Moderator rank.",
+        "operationId": "lock_player",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Player locked"
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Blacklist"
+        ],
+        "description": "Lifts a player lock. Requires the Moderator rank.",
+        "operationId": "unlock_player",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Player unlocked"
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/profile": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "description": "Returns a player's full Hypixel profile, including their blacklist tags and skin metadata. Set `max_cache_age` (for example `5m`, `1h`, or a number of seconds) to serve a stored snapshot within that age instead of calling Hypixel, and to fall back to the latest snapshot when Hypixel is unreachable. Responses served from a snapshot are marked `stale`. Requires the `Player Data` permission or an Admin key. Tags with `hide_username` set omit both `added_by` and `added_by_username`.",
+        "operationId": "player_stats",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_cache_age",
+            "in": "query",
+            "description": "Accept a stored snapshot up to this age (e.g. `5m`, `1h`, `30s`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Player profile retrieved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerStatsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Player not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "External API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/custom": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the change in a player's stats since a starting point that you specify: the latest snapshot diffed against the most recent snapshot at or before that point. Provide exactly one of `duration` (for example `48h`, `10d`, or `2w`), `from` (a Unix millisecond timestamp or RFC 3339 string), or `marker` (the name of a saved marker). The `from` and `marker` forms require account ownership or the `All Sessions` permission, as do `duration` values outside 1-24 hours, 1-30 days, or 1 week and up. The `delta` is a recursive diff: unchanged fields are omitted, a changed numeric stat is the bare difference (new minus old, e.g. `50` or `-3`), and a field that appeared, disappeared, or changed non-numerically is `{ \"old\": <previous or null>, \"new\": <current or null> }`, with `old` null for a stat absent from the baseline snapshot.",
+        "operationId": "session_custom",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "duration",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeltaResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/daily": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the change in a player's stats since the start of the period: the latest snapshot diffed against the most recent snapshot at or before the period's reset. The `delta` is a recursive diff: unchanged fields are omitted, a changed numeric stat is the bare difference (new minus old, e.g. `50` or `-3`), and a field that appeared, disappeared, or changed non-numerically is `{ \"old\": <previous or null>, \"new\": <current or null> }`, with `old` null for a stat absent from the baseline snapshot. A player not snapshotted near the period's reset (e.g. one returning after a long absence) is diffed against an older, possibly partial snapshot, which can surface lifetime totals as `{ \"old\": null, \"new\": <total> }`.",
+        "operationId": "session_daily",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeltaResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/markers": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Lists the session markers saved for a player. Requires account ownership or the `All Sessions` permission.",
+        "operationId": "list_markers",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkerListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Saves the current snapshot as a named marker. When the name is omitted, it defaults to today's date. Requires account ownership or the `All Sessions` permission.",
+        "operationId": "create_marker",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMarkerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkerResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/markers/{name}": {
+      "delete": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Deletes a saved marker. Requires account ownership or the `All Sessions` permission.",
+        "operationId": "delete_marker",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Marker name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Renames a saved marker. Requires account ownership or the `All Sessions` permission.",
+        "operationId": "rename_marker",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Current marker name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameMarkerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/monthly": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the change in a player's stats since the start of the period: the latest snapshot diffed against the most recent snapshot at or before the period's reset. The `delta` is a recursive diff: unchanged fields are omitted, a changed numeric stat is the bare difference (new minus old, e.g. `50` or `-3`), and a field that appeared, disappeared, or changed non-numerically is `{ \"old\": <previous or null>, \"new\": <current or null> }`, with `old` null for a stat absent from the baseline snapshot. A player not snapshotted near the period's reset (e.g. one returning after a long absence) is diffed against an older, possibly partial snapshot, which can surface lifetime totals as `{ \"old\": null, \"new\": <total> }`.",
+        "operationId": "session_monthly",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeltaResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/snapshots": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Lists a player's snapshot timestamps, or returns a single snapshot in full when `at` is provided. Use `before` and `after` to bound the list; each accepts a Unix millisecond timestamp or an RFC 3339 string. Requires account ownership or the `All Sessions` permission.",
+        "operationId": "list_snapshots",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/weekly": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the change in a player's stats since the start of the period: the latest snapshot diffed against the most recent snapshot at or before the period's reset. The `delta` is a recursive diff: unchanged fields are omitted, a changed numeric stat is the bare difference (new minus old, e.g. `50` or `-3`), and a field that appeared, disappeared, or changed non-numerically is `{ \"old\": <previous or null>, \"new\": <current or null> }`, with `old` null for a stat absent from the baseline snapshot. A player not snapshotted near the period's reset (e.g. one returning after a long absence) is diffed against an older, possibly partial snapshot, which can surface lifetime totals as `{ \"old\": null, \"new\": <total> }`.",
+        "operationId": "session_weekly",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeltaResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/sessions/yearly": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the change in a player's stats since the start of the period: the latest snapshot diffed against the most recent snapshot at or before the period's reset. The `delta` is a recursive diff: unchanged fields are omitted, a changed numeric stat is the bare difference (new minus old, e.g. `50` or `-3`), and a field that appeared, disappeared, or changed non-numerically is `{ \"old\": <previous or null>, \"new\": <current or null> }`, with `old` null for a stat absent from the baseline snapshot. A player not snapshotted near the period's reset (e.g. one returning after a long absence) is diffed against an older, possibly partial snapshot, which can surface lifetime totals as `{ \"old\": null, \"new\": <total> }`.",
+        "operationId": "session_yearly",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeltaResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/skin": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "description": "Renders a player's full skin as a PNG. Requires the `Player Data` permission or an Admin key.",
+        "operationId": "player_skin",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Player skin PNG",
+            "content": {
+              "image/png": {}
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Skin not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Skin rendering unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/player/tags": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Returns the blacklist tags currently active on a player, plus their formatted Hypixel display name. Tags with `hide_username` set omit both `added_by` and `added_by_username`, unless the caller passes `reveal_hidden=true` with a key or session belonging to a member with the Helper rank or higher.",
+        "operationId": "player_tags",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reveal_hidden",
+            "in": "query",
+            "description": "Include the author of tags with a hidden username. Requires the Helper rank.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Player tags retrieved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerTagsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`reveal_hidden` requested without credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`reveal_hidden` requested without the Helper rank",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Player not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "External API error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/player/winstreaks": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Reconstructs a player's Bed Wars winstreak history for each mode from stored snapshots. An entry marked `approximate` was inferred where the snapshot history contains a gap.",
+        "operationId": "player_winstreaks",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WinstreakResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/players": {
+      "post": {
+        "tags": [
+          "Player"
+        ],
+        "description": "Looks up blacklist tags for up to 100 players in a single request. Only player UUIDs are accepted; usernames are not resolved, and a batch containing anything else (a malformed entry, or an NPC or nicked player's version 1 or 2 UUID) is rejected with a 400 naming those entries. Personal API keys may query up to 1000 distinct players per 5 minutes; repeat lookups of the same players do not count again. Tagged players' formatted Hypixel display names are listed under `displaynames` when coral has a stored profile for them. Queried players may also be refreshed in the background. Tags with `hide_username` set omit both `added_by` and `added_by_username`.",
+        "operationId": "batch_lookup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Batch lookup completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/resolve/{identifier}": {
+      "get": {
+        "tags": [
+          "Internal"
+        ],
+        "description": "Resolves a UUID or username to the canonical UUID and username through Mojang. Requires the `Player Data` permission or an Admin key.",
+        "operationId": "resolve_player",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "description": "Player UUID or username",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Player resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Player not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/tags": {
+      "post": {
+        "tags": [
+          "Blacklist"
+        ],
+        "description": "Adds a blacklist tag to a player. The tag types you may apply depend on your rank. Setting `hide_username` hides your name on public surfaces. Setting `silent` logs the tag only in the staff channel instead of the public blacklist channel, and requires the Helper rank. For `replays_needed` tags, `duration` sets when the tag expires: a relative duration (for example `48h`, `10d`, or `2w`), an absolute expiry as a Unix millisecond timestamp or RFC 3339 string, or `permanent`. It defaults to 14 days, must be in the future, and may be at most 365 days away. Sending `duration` with any other tag type is rejected.",
+        "operationId": "add_tag",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTagBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Tag added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Blacklist"
+        ],
+        "description": "Removes a tag of the given type from a player. Removing a tag created by someone else, or an older tag, requires a higher rank. Setting `silent` logs the removal only in the staff channel instead of the public blacklist channel, and requires the Helper rank.",
+        "operationId": "remove_tag",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveTagBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Tag removed"
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Blacklist"
+        ],
+        "description": "Overwrites an active tag, replacing its type, its reason, or both. The `confirmed_cheater` type cannot be set through this endpoint; it is granted only through the review system. Setting `silent` logs the overwrite only in the staff channel instead of the public blacklist channel, and requires the Helper rank.",
+        "operationId": "update_tag",
+        "parameters": [
+          {
+            "name": "player",
+            "in": "query",
+            "description": "Player identifier: username, dashed UUID, or undashed UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTagBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tag updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/verify/codes": {
+      "post": {
+        "tags": [
+          "Internal"
+        ],
+        "operationId": "store_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Code stored"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "Code already exists"
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v3/verify/codes/{code}": {
+      "delete": {
+        "tags": [
+          "Internal"
+        ],
+        "operationId": "redeem_code",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "description": "Verification code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Code redeemed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeemCodeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Code not found"
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AddTagBody": {
+        "type": "object",
+        "required": [
+          "type",
+          "reason"
+        ],
+        "properties": {
+          "duration": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When a `replays_needed` tag expires: a relative duration (`48h`, `10d`, `2w`), an absolute\nUnix millisecond timestamp or RFC 3339 string, or `permanent`. Defaults to 14 days and may\nbe at most 365 days away. Only accepted for `replays_needed` tags."
+          },
+          "hide_username": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "silent": {
+            "type": "boolean",
+            "description": "Log the tag only in the staff channel, skipping the public blacklist channel. Requires the Helper rank."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "BatchRequest": {
+        "type": "object",
+        "required": [
+          "uuids"
+        ],
+        "properties": {
+          "uuids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "BatchResponse": {
+        "type": "object",
+        "required": [
+          "players",
+          "displaynames"
+        ],
+        "properties": {
+          "displaynames": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "players": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TagResponse"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ChallengeResponse": {
+        "type": "object",
+        "required": [
+          "server_id"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateMarkerRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CubelifyQuery": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sources": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "CubelifyResponse": {
+        "type": "object",
+        "required": [
+          "score",
+          "tags"
+        ],
+        "properties": {
+          "score": {
+            "$ref": "#/components/schemas/CubelifyScore"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CubelifyTag"
+            }
+          }
+        }
+      },
+      "CubelifyScore": {
+        "type": "object",
+        "required": [
+          "value",
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "CubelifyTag": {
+        "type": "object",
+        "required": [
+          "icon",
+          "color",
+          "tooltip"
+        ],
+        "properties": {
+          "color": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "icon": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tooltip": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "GuildSessionResponse": {
+        "type": "object",
+        "required": [
+          "guild_id",
+          "name",
+          "from",
+          "from_readable",
+          "guild",
+          "members"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from_readable": {
+            "type": "string"
+          },
+          "guild": {},
+          "guild_id": {
+            "type": "string"
+          },
+          "members": {},
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "GuildSnapshotDataResponse": {
+        "type": "object",
+        "required": [
+          "guild_id",
+          "name",
+          "timestamp",
+          "data"
+        ],
+        "properties": {
+          "data": {},
+          "guild_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "GuildSnapshotListResponse": {
+        "type": "object",
+        "required": [
+          "guild_id",
+          "name",
+          "snapshots"
+        ],
+        "properties": {
+          "guild_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {}
+          }
+        }
+      },
+      "LockRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "MarkerListResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "markers"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "markers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MarkerResponse"
+            }
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "MarkerResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "snapshot_timestamp",
+          "snapshot_readable",
+          "created_at",
+          "created_readable"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_readable": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "snapshot_readable": {
+            "type": "string"
+          },
+          "snapshot_timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PlayerStatsResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "username",
+          "tags",
+          "slim"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hypixel": {},
+          "skin_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slim": {
+            "type": "boolean"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            }
+          },
+          "username": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "PlayerTagsResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "tags"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagResponse"
+            }
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "RedeemCodeResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "RemoveTagBody": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "silent": {
+            "type": "boolean",
+            "description": "Log the removal only in the staff channel, skipping the public blacklist channel. Requires the Helper rank."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "RenameMarkerRequest": {
+        "type": "object",
+        "required": [
+          "new_name"
+        ],
+        "properties": {
+          "new_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ResolveResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "username"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionDeltaResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "from",
+          "from_readable",
+          "delta"
+        ],
+        "properties": {
+          "delta": {},
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from_readable": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "SignInRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "server_id"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "SignInResponse": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "SnapshotDataResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "timestamp",
+          "data"
+        ],
+        "properties": {
+          "data": {},
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "SnapshotListResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "snapshots"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "StoreCodeRequest": {
+        "type": "object",
+        "required": [
+          "code",
+          "uuid",
+          "username"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "StreakEntry": {
+        "type": "object",
+        "required": [
+          "value",
+          "approximate",
+          "timestamp",
+          "readable"
+        ],
+        "properties": {
+          "approximate": {
+            "type": "boolean"
+          },
+          "readable": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SuccessResponse": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TagResponse": {
+        "type": "object",
+        "required": [
+          "tag_type",
+          "reason",
+          "added_on",
+          "hide_username"
+        ],
+        "properties": {
+          "added_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "added_by_username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "added_on": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "hide_username": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "tag_type": {
+            "type": "string"
+          }
+        }
+      },
+      "TargetQuery": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "player": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uuid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateTagBody": {
+        "type": "object",
+        "description": "Overwrites an existing tag. `tag_type` identifies the existing tag (must currently be active).\n`new_type` may equal `tag_type` to replace just the reason; otherwise it switches the tag type.",
+        "required": [
+          "type",
+          "new_type",
+          "new_reason"
+        ],
+        "properties": {
+          "hide_username": {
+            "type": "boolean"
+          },
+          "new_reason": {
+            "type": "string"
+          },
+          "new_type": {
+            "type": "string"
+          },
+          "silent": {
+            "type": "boolean",
+            "description": "Log the overwrite only in the staff channel, skipping the public blacklist channel. Requires the Helper rank."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "WinstreakResponse": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "modes"
+        ],
+        "properties": {
+          "displayname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/StreakEntry"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "api_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
+      },
+      "minecraft_session": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Authentication",
+      "description": "Sign in with a Minecraft account instead of an API key."
+    },
+    {
+      "name": "Cubelify",
+      "description": "Blacklist data formatted for the Cubelify overlay."
+    },
+    {
+      "name": "Player",
+      "description": "Hypixel player data, including tags, sessions, markers, winstreaks, and batch lookups."
+    },
+    {
+      "name": "Guild",
+      "description": "Historical guild snapshots and session deltas for guilds you are a member of."
+    },
+    {
+      "name": "Blacklist",
+      "description": "Blacklist write operations: adding, removing, and overwriting tags, and locking players."
+    },
+    {
+      "name": "Internal",
+      "description": "Privileged endpoints that require a developer permission or an Admin key."
+    },
+    {
+      "name": "Hypixel",
+      "description": "Unmodified passthrough to the Hypixel API."
+    }
+  ]
+}

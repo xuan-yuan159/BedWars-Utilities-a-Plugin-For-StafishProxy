@@ -68,6 +68,7 @@ class ChatHandler {
       if (
         stats &&
         !stats.isNicked &&
+        !stats.unavailable &&
         this.api.config.get("autoStats.checkTags")
       ) {
         // 仅在成功获取真实战绩后继续查询 Urchin 标签
@@ -82,6 +83,8 @@ class ChatHandler {
         if (
           stats &&
           !stats.isNicked &&
+          !stats.unavailable &&
+          Number.isFinite(stats.fkdr) &&
           stats.fkdr > autoRequeueConfig.fkdrThreshold
         ) {
           this.bwuInstance.requeueTriggered = true;
@@ -161,24 +164,32 @@ class ChatHandler {
   /**
    * 查询、格式化并显示玩家战绩，同时返回已获取的战绩对象。
    * @param {string} playerName 玩家名称
-   * @returns {Promise<object | null>} 查询到的战绩；失败时返回 null
+   * @returns {Promise<object | null>} 查询结果；临时失败时返回 unavailable 状态
    */
   async displayStatsForPlayer(playerName) {
     const stats = await this.apiService.getPlayerStats(playerName);
 
     if (!stats) {
-      this.api.chat(
-        `${this.api.getPrefix()} §c${this._t(
-          "chat.stats.fetch_failed",
-          { player: playerName },
-          `Failed to fetch stats for ${playerName}.`
-        )}`
+      const sendType = this.api.config.get("autoStats.sendType") || "private";
+      const includePrefix = !(sendType === "party" && this.bwuInstance.inParty === true);
+      const message = this.statsFormatter.formatStats(
+        "chat",
+        playerName,
+        null,
+        null,
+        { includePrefix }
       );
+      this._sendAutoStatsMessage(message);
       return null;
     }
 
     let ping = null;
-    if (this.api.config.get("stats.showPing")) {
+    if (
+      this.api.config.get("stats.showPing.enabled") &&
+      stats &&
+      !stats.isNicked &&
+      !stats.unavailable
+    ) {
       const uuid = await this.apiService.getUuid(playerName);
       if (uuid) {
         ping = await this.apiService.getPlayerPing(uuid);

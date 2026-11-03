@@ -6,7 +6,7 @@ const os = require("node:os");
 const fs = require("node:fs");
 
 const GITHUB_API_URL =
-  "https://api.github.com/repos/Grillekkj/BedWars-Utilities-a-Plugin-For-StafishProxy/releases/latest";
+  "https://api.github.com/repos/xuan-yuan159/BedWars-Utilities-a-Plugin-For-StafishProxy/releases/latest";
 
 class UpdateManager {
   constructor(
@@ -138,11 +138,13 @@ class UpdateManager {
 
     const files = fs.readdirSync(destDir);
     const folder = files.find(
-      (file) =>
-        fs.statSync(path.join(destDir, file)).isDirectory() &&
-        file
-          .toLowerCase()
-          .startsWith("grillekkj-bedwars-utilities-a-plugin-for-stafishproxy")
+      (file) => {
+        const candidatePath = path.join(destDir, file);
+        return (
+          fs.statSync(candidatePath).isDirectory() &&
+          fs.existsSync(path.join(candidatePath, "bw-utilities-src"))
+        ); // 根据插件源码目录定位压缩包根目录，不依赖仓库所有者名称
+      }
     );
 
     if (!folder) {

@@ -314,9 +314,9 @@ class CommandHandler {
   }
 
   /**
-   * 保存 NetherApi API Key
+   * 保存 NetherAPI API Key，供玩家战绩主查询使用。
    */
-  handleSetKeyCommand(ctx) {
+  handleSetNetherCommand(ctx) {
     const apikey = ctx.args.apikey;
 
     if (!apikey || typeof apikey !== "string") {
@@ -342,16 +342,64 @@ class CommandHandler {
       return;
     }
 
-    this.api.config.set("main.netherApiKey", trimmedKey); // 保存 NetherApi API Key
+    this.api.config.set("main.netherApiKey", trimmedKey); // 保存 NetherAPI API Key，默认主查询会优先使用
+    this.bwu.cancelRankingRun("NetherAPI key changed", false); // Key 切换期间禁止旧排行继续发送不完整结果
+    this.tabManager.invalidatePendingRenders(); // 旧 Key 的 Tab 查询完成后不得覆盖新配置状态
+    this.apiService.resetPlayerStatsProviderState("nether"); // 中止旧 Key 请求并清除战绩缓存和旧失败结果
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.nether_set",
         null,
-        "NetherApi API key set successfully!"
+        "NetherAPI key set successfully!"
       )}`
     );
   }
 
+  /**
+   * 保存 Hypixel 官方 API Key，供玩家战绩主备查询使用。
+   */
+  handleSetHypixelCommand(ctx) {
+    const apikey = ctx.args.apikey;
+
+    if (!apikey || typeof apikey !== "string") {
+      this.api.chat(
+        `${this.api.getPrefix()} §c${this._t(
+          "chat.command.api_key.invalid",
+          null,
+          "Error: Please provide a valid API key!"
+        )}`
+      );
+      return;
+    }
+
+    const trimmedKey = apikey.trim();
+    if (trimmedKey.length === 0) {
+      this.api.chat(
+        `${this.api.getPrefix()} §c${this._t(
+          "chat.command.api_key.empty",
+          null,
+          "Error: The key cannot be empty!"
+        )}`
+      );
+      return;
+    }
+
+    this.api.config.set("main.hypixelApiKey", trimmedKey); // 保存 Hypixel 官方 API Key，仅用于玩家战绩查询
+    this.bwu.cancelRankingRun("Hypixel API key changed", false); // Key 切换期间禁止旧排行继续发送不完整结果
+    this.tabManager.invalidatePendingRenders(); // 旧 Key 的 Tab 查询完成后不得覆盖新配置状态
+    this.apiService.resetPlayerStatsProviderState("hypixel"); // 新 Key 立即脱离旧请求、缓存和旧失败结果
+    this.api.chat(
+      `${this.api.getPrefix()} §a${this._t(
+        "chat.command.api_key.hypixel_set",
+        null,
+        "Hypixel Official API key set successfully!"
+      )}`
+    );
+  }
+
+  /**
+   * 保存 Aurora 私有资源 API Key，供 Ping 查询使用。
+   */
   handleSetAuroraCommand(ctx) {
     const apikey = ctx.args.apikey;
 
@@ -378,12 +426,13 @@ class CommandHandler {
       return;
     }
 
-    this.api.config.set("main.auroraApiKey", trimmedKey);
+    this.api.config.set("main.auroraApiKey", trimmedKey); // 此 Key 仅用于可选 Aurora Ping，不参与玩家战绩查询
+    this.apiService.resetPingProviderState(); // 新 Ping Key 立即中止旧请求并清除缓存
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.aurora_set",
         null,
-        "Aurora API key set successfully!"
+        "Aurora Ping API key set successfully!"
       )}`
     );
   }
@@ -418,6 +467,7 @@ class CommandHandler {
     }
 
     this.api.config.set("main.urchinApiKey", trimmedKey); // 保存 Urchin API Key
+    this.apiService.resetUrchinTagProviderState(); // 新 Key 立即清理旧标签缓存并隔离旧请求结果
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.urchin_set",
@@ -936,6 +986,9 @@ class CommandHandler {
       );
     }
   }
+  /**
+   * 废弃正在进行的旧排行并请求唯一一轮新的 /who 查询。
+   */
   async handleRerankCommand(ctx) {
     try {
       this.api.chat(
@@ -946,13 +999,10 @@ class CommandHandler {
         )}`
       );
 
-      // Clear existing tab stats
-      this.tabManager.clearManagedPlayers("all");
+      this.bwu.prepareRankingRefresh(); // 旧自动查询即使稍后完成也不能再发送统计结果
 
-      // Reset ranking sent flag to allow re-ranking
-      this.bwu.rankingSentThisMatch = false;
-      // Force ranking run on next ONLINE list, even if gameStarted is stale
-      this.bwu.forceRankingOnNextWho = true;
+      // Clear existing tab stats
+      this.tabManager.clearManagedPlayers("all"); // 先使旧排行失效，再清除旧 Tab，避免取消窗口内迟到结果回写
 
       // Send /who command to trigger the ranking and tab refresh
       // The existing onChat handler will process the response
@@ -967,7 +1017,12 @@ class CommandHandler {
       );
       console.error(`[BWU] Rerank error: ${error.stack}`);
     }
-  }  async handleAllStatsCommand(ctx) {
+  }
+
+  /**
+   * 按当前 Tab 玩家列表批量查询并发送战绩，失败或 Nick 玩家不额外请求 Ping。
+   */
+  async handleAllStatsCommand(ctx) {
     try {
       const colorFilter = ctx.args.color?.toLowerCase();
       const sendTo = ctx.args.sendTo?.toLowerCase() || "private";
@@ -1103,7 +1158,12 @@ class CommandHandler {
         const stats = await this.apiService.getPlayerStats(realName);
         
         let ping = null;
-        if (this.api.config.get("stats.showPing.enabled")) {
+        if (
+          this.api.config.get("stats.showPing.enabled") &&
+          stats &&
+          !stats.isNicked &&
+          !stats.unavailable
+        ) {
           const uuid = await this.apiService.getUuid(realName);
           if (uuid) {
             ping = await this.apiService.getPlayerPing(uuid);

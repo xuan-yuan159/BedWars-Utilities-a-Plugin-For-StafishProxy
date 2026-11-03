@@ -10,6 +10,9 @@ const TEAM_MAP = {
 };
 
 class GameHandler {
+  /**
+   * 初始化对局状态与可取消的自动 /who 定时器。
+   */
   constructor(api, chatHandler, tabManager) {
     this.api = api;
     this.chatHandler = chatHandler;
@@ -17,6 +20,7 @@ class GameHandler {
     this.gameStarted = false;
     this.lastCleanMessage = null;
     this.myTeamName = null;
+    this.autoWhoTimer = null; // 保存自动 /who 定时器，切图或对局结束时可及时取消
   }
 
   _t(key, params = null, fallback = null) {
@@ -79,35 +83,54 @@ class GameHandler {
     return false;
   }
 
+  /**
+   * 记录对局开始状态，并在启用 Auto Who 时安排唯一一次 /who 查询。
+   */
   async handleGameStart(currentCleanMessage, lastCleanMessage) {
-    if (this.api.config.get("autoWho.enabled")) {
-      if (
-        !this.gameStarted &&
-        this.isBedwarsStartMessage(currentCleanMessage, lastCleanMessage)
-      ) {
-        this.gameStarted = true;
+    const isNewGameStart =
+      !this.gameStarted &&
+      this.isBedwarsStartMessage(currentCleanMessage, lastCleanMessage);
+
+    if (isNewGameStart) {
+      this.gameStarted = true; // 对局状态不依赖 Auto Who 或自动重进配置
+
+      if (this.api.config.get("autoWho.enabled")) {
         const delay = this.api.config.get("autoWho.delay") || 0;
-        setTimeout(() => {
-          this.api.sendChatToServer("/who");
+        if (this.autoWhoTimer) {
+          clearTimeout(this.autoWhoTimer);
+        }
+        this.autoWhoTimer = setTimeout(() => {
+          this.autoWhoTimer = null;
+          if (this.gameStarted) {
+            this.api.sendChatToServer("/who"); // 定时器触发时仍在本局才发送自动查询
+          }
         }, delay);
       }
     }
 
-    if (this.api.config.get("autoRequeueGameEnd.enabled")) {
-      if (this.gameStarted && !this.myTeamName) {
-        this.myTeamName = this.getMyTeamName();
-        if (this.myTeamName) {
-          this.api.debugLog(`[BWU] My team detected as: ${this.myTeamName}`);
-        }
+    if (this.gameStarted && !this.myTeamName) {
+      this.myTeamName = this.getMyTeamName();
+      if (this.myTeamName) {
+        this.api.debugLog(`[BWU] My team detected as: ${this.myTeamName}`);
       }
     }
   }
 
-  isBedwarsEndMessage(currentCleanMessage) {
+  /**
+   * 识别同包或连续聊天包中的 BedWars 结算摘要。
+   */
+  isBedwarsEndMessage(currentCleanMessage, lastCleanMessage = null) {
     const divider =
       "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬";
     const endTitle = "Reward Summary";
     const trimmedMessage = currentCleanMessage.trim();
+
+    if (
+      trimmedMessage === endTitle &&
+      lastCleanMessage?.trim() === divider
+    ) {
+      return true; // Hypixel 常把结算分隔线和标题拆成连续两条聊天消息
+    }
 
     if (trimmedMessage.startsWith(divider)) {
       const lines = trimmedMessage.split("\n");
@@ -132,15 +155,30 @@ class GameHandler {
     return false;
   }
 
-  async handleGameEnd(currentCleanMessage, lastGameMode) {
-    if (!this.api.config.get("autoRequeueGameEnd.enabled")) return;
+  /**
+   * 检测对局结束并先更新游戏状态，再按配置决定是否自动重进。
+   */
+  async handleGameEnd(
+    currentCleanMessage,
+    lastGameMode,
+    lastCleanMessage = null
+  ) {
     if (!this.gameStarted) return;
 
-    const isRewardSummary = this.isBedwarsEndMessage(currentCleanMessage);
+    const isRewardSummary = this.isBedwarsEndMessage(
+      currentCleanMessage,
+      lastCleanMessage
+    );
     const isTeamEliminated = this.isTeamEliminatedMessage(currentCleanMessage);
 
     if (isRewardSummary || isTeamEliminated) {
-      this.gameStarted = false;
+      this.gameStarted = false; // 无论是否启用自动重进，都要阻止上一局异步统计继续发送
+      if (this.autoWhoTimer) {
+        clearTimeout(this.autoWhoTimer);
+        this.autoWhoTimer = null; // 对局提前结束时取消尚未发出的自动 /who
+      }
+
+      if (!this.api.config.get("autoRequeueGameEnd.enabled")) return;
 
       if (!lastGameMode) {
         this.api.chat(
@@ -176,7 +214,14 @@ class GameHandler {
     }
   }
 
+  /**
+   * 切图时重置对局状态并取消尚未执行的自动 /who。
+   */
   resetGameState() {
+    if (this.autoWhoTimer) {
+      clearTimeout(this.autoWhoTimer);
+      this.autoWhoTimer = null; // 防止旧世界的定时器在新世界发送 /who
+    }
     this.gameStarted = false;
     this.lastCleanMessage = null;
     this.myTeamName = null;

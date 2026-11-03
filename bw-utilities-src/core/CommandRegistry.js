@@ -96,18 +96,50 @@ class CommandRegistry {
         .handler((ctx) => commandHandler.handleClearCommand(ctx));
 
       registry
-        .command("setkey")
-        .description(t("command.setkey.description", "Set your NetherApi API key"))
+        .command("setnether")
+        .description(
+          t(
+            "command.setnether.description",
+            "Set the NetherAPI key used for player stats"
+          )
+        )
         .argument("<apikey>", {
-          description: t("command.setkey.arg_apikey", "Your NetherApi API key"),
+          description: t(
+            "command.setnether.arg_apikey",
+            "Your NetherAPI key"
+          ),
         })
-        .handler((ctx) => commandHandler.handleSetKeyCommand(ctx));
+        .handler((ctx) => commandHandler.handleSetNetherCommand(ctx));
+
+      registry
+        .command("sethypixel")
+        .description(
+          t(
+            "command.sethypixel.description",
+            "Set the Hypixel Official API key used for player stats"
+          )
+        )
+        .argument("<apikey>", {
+          description: t(
+            "command.sethypixel.arg_apikey",
+            "Your Hypixel Official API key"
+          ),
+        })
+        .handler((ctx) => commandHandler.handleSetHypixelCommand(ctx));
 
       registry
         .command("setaurora")
-        .description(t("command.setaurora.description", "Set your Aurora API key"))
+        .description(
+          t(
+            "command.setaurora.description",
+            "Set the Aurora API key used only for ping data"
+          )
+        )
         .argument("<apikey>", {
-          description: t("command.setaurora.arg_apikey", "Your Aurora API key"),
+          description: t(
+            "command.setaurora.arg_apikey",
+            "Your Aurora API key for ping data"
+          ),
         })
         .handler((ctx) => commandHandler.handleSetAuroraCommand(ctx));
 

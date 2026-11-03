@@ -628,6 +628,9 @@ class StatsFormatter {
 
     return parts;
   }
+  /**
+   * 格式化玩家战绩，并将请求不可用状态显示为 Request Timeout。
+   */
   formatStats(mode, playerName, stats, ping, options = {}) {
     const isTab = mode === "tab";
     const includePrefix = options.includePrefix !== false;
@@ -640,13 +643,27 @@ class StatsFormatter {
       }
     }
 
-    if (!stats || stats.isNicked) {
+    if (stats?.isNicked) {
       if (isTab) {
         return " §f| §cNicked";
       } else {
         const prefix = includePrefix ? this.api.getPrefix() + " " : "";
         return prefix + playerDisplay + " §8- §cNicked";
       }
+    }
+
+    if (!stats || stats.unavailable) {
+      const unavailableText =
+        typeof this.api.t === "function"
+          ? this.api.t("stats.unavailable", null, "Request Timeout")
+          : "Request Timeout";
+
+      if (isTab) {
+        return ` §f| §e${unavailableText}`;
+      }
+
+      const prefix = includePrefix ? this.api.getPrefix() + " " : "";
+      return prefix + playerDisplay + ` §8- §e${unavailableText}`;
     }
 
     const parts = this._buildStatsParts(stats, ping, mode);

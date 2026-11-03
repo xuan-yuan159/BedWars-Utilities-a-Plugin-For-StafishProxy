@@ -1,10 +1,14 @@
 [
   {
-    "label": "API - NetherApi",
-    "description": "Set your NetherApi key and cache duration. Use: /bwu setkey <key>",
+    "label": "API - Player Stats",
+    "description": "Configure NetherAPI and the Hypixel Official API as selectable player-stat providers.",
     "defaults": {
       "main": {
-        "netherApiKey": "YOUR_NETHER_API_KEY_HERE"
+        "netherApiKey": "YOUR_NETHER_API_KEY_HERE",
+        "hypixelApiKey": "YOUR_HYPIXEL_API_KEY_HERE"
+      },
+      "playerStats": {
+        "providerMode": "nether_then_hypixel"
       },
       "performance": {
         "cacheTTL": 300
@@ -14,12 +18,40 @@
       {
         "key": "main.netherApiKey",
         "type": "text",
-        "description": "NetherApi API key. Use: /bwu setkey <key>"
+        "description": "NetherAPI key. Use: /bwu setnether <key>"
+      },
+      {
+        "key": "main.hypixelApiKey",
+        "type": "text",
+        "description": "Hypixel Official API key. Use: /bwu sethypixel <key>"
+      },
+      {
+        "key": "playerStats.providerMode",
+        "type": "cycle",
+        "description": "Choose the player stats provider order. NetherAPI first falls back to Hypixel on failure or timeout.",
+        "values": [
+          {
+            "text": "NetherAPI -> Hypixel (Recommended)",
+            "value": "nether_then_hypixel"
+          },
+          {
+            "text": "Hypixel -> NetherAPI",
+            "value": "hypixel_then_nether"
+          },
+          {
+            "text": "NetherAPI only",
+            "value": "nether_only"
+          },
+          {
+            "text": "Hypixel only",
+            "value": "hypixel_only"
+          }
+        ]
       },
       {
         "key": "performance.cacheTTL",
         "type": "cycle",
-        "description": "Cache duration for stats. Recommended: 300s or more.",
+        "description": "Cache duration for NetherAPI stats. Hypixel Official API results are cached for at least 1 hour.",
         "values": [
           {
             "text": "60s",
@@ -54,8 +86,8 @@
     ]
   },
   {
-    "label": "API - Aurora (Ping)",
-    "description": "Set your Aurora API key and cache duration. Use: /bwu setaurora <key>",
+    "label": "API - Aurora Ping",
+    "description": "Set an Aurora API key only for optional ping data. Player stats never use Aurora.",
     "defaults": {
       "main": {
         "auroraApiKey": "YOUR_AURORA_API_KEY_HERE"
@@ -68,7 +100,7 @@
       {
         "key": "main.auroraApiKey",
         "type": "text",
-        "description": "Aurora API key for showing ping. Use: /bwu setaurora <key>"
+        "description": "Aurora API key for showing ping only. Use: /bwu setaurora <key>"
       },
       {
         "key": "performance.pingCacheTTL",

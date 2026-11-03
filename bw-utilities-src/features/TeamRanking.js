@@ -11,6 +11,10 @@ const TEAM_MAP = {
 
 // Team order for neighboring team calculation
 const TEAM_ORDER = ["R", "B", "G", "Y", "A", "W", "P", "S"];
+const TEAM_DETECTION_MAX_ATTEMPTS = 4; // 开局计分板队伍信息可能延迟挂载，最多进行四次短探测
+const TEAM_DETECTION_RETRY_DELAY_MS = 250; // 队伍探测总等待控制在一秒内，不明显拖慢战绩查询
+const PLAYER_TEAM_MAX_ATTEMPTS = 3; // 其他玩家的队伍元数据也允许短暂延迟后补齐
+const PLAYER_TEAM_RETRY_DELAY_MS = 120; // 批量重试总额不超过二百四十毫秒
 
 class TeamRanking {
   constructor(api, apiService, bwuInstance) {
@@ -26,7 +30,79 @@ class TeamRanking {
     return fallback ?? key;
   }
 
-  _sendMessage(message) {
+  /**
+   * 判断队伍排行查询代次是否仍然有效。
+   */
+  _isRunActive(runContext) {
+    return !runContext || runContext.isActive();
+  }
+
+  /**
+   * 等待消息节奏间隔，同时允许新的 rerank 或切图使当前流程失效。
+   */
+  async _waitForRun(delayMs, runContext) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return this._isRunActive(runContext);
+  }
+
+  /**
+   * 批量解析玩家队伍归属，对开局尚未挂载的信息进行有限短重试。
+   */
+  async _resolvePlayerTeamLetters(
+    playerNames,
+    runContext
+  ) {
+    const teamLetters = new Map();
+    let unresolvedPlayers = [...playerNames];
+
+    for (
+      let attempt = 0;
+      attempt < PLAYER_TEAM_MAX_ATTEMPTS && unresolvedPlayers.length > 0;
+      attempt++
+    ) {
+      if (!this._isRunActive(runContext)) {
+        break;
+      }
+
+      const nextUnresolvedPlayers = [];
+      for (const playerName of unresolvedPlayers) {
+        const team = this.api.getPlayerTeam(playerName);
+        const teamLetter = this.getTeamLetter(team?.prefix);
+        if (teamLetter) {
+          teamLetters.set(playerName, teamLetter);
+        } else {
+          nextUnresolvedPlayers.push(playerName);
+        }
+      }
+
+      unresolvedPlayers = nextUnresolvedPlayers;
+      const hasAnotherAttempt =
+        attempt + 1 < PLAYER_TEAM_MAX_ATTEMPTS &&
+        unresolvedPlayers.length > 0;
+      if (
+        hasAnotherAttempt &&
+        !(await this._waitForRun(PLAYER_TEAM_RETRY_DELAY_MS, runContext))
+      ) {
+        break;
+      }
+    }
+
+    if (unresolvedPlayers.length > 0 && this._isRunActive(runContext)) {
+      this.api.debugLog(
+        `[BWU] Team metadata unavailable for ${unresolvedPlayers.length} player(s)`
+      ); // 仅记录数量，避免按玩家刷屏并暴露错误的队伍统计
+    }
+    return teamLetters;
+  }
+
+  /**
+   * 按当前发送频道发送一条仍属于当前查询代次的消息。
+   */
+  _sendMessage(message, runContext = null) {
+    if (!message || !this._isRunActive(runContext)) {
+      return false;
+    }
+
     let sendType = this.api.config.get("teamRanking.sendType") || "team";
     // If party mode but not in party, fallback to private
     if (sendType === "party" && this.bwu.inParty !== true) {
@@ -43,6 +119,7 @@ class TeamRanking {
     } else {
       this.api.sendChatToServer(`/ac ${cleanMessage}`);
     }
+    return true;
   }
 
   getTeamLetter(rawPrefix) {
@@ -107,9 +184,16 @@ class TeamRanking {
     return weightedScore * 100;
   }
 
-  async processAndDisplayRanking(playerNames, rankingSent) {
+  /**
+   * 收集并发送当前对局的队伍排行，旧代次在任意等待点都会自动停止。
+   */
+  async processAndDisplayRanking(playerNames, runContext = null) {
     if (!this.api.config.get("teamRanking.enabled")) {
-      return;
+      return false;
+    }
+
+    if (!this._isRunActive(runContext)) {
+      return false;
     }
 
     this.api.chat(
@@ -120,109 +204,218 @@ class TeamRanking {
       )}`
     );
 
-    let myTeamLetter = this.getMyTeamLetter();
-    if (!myTeamLetter) {
-      await new Promise((resolve) => setTimeout(resolve, 350));
+    let myTeamLetter = null;
+    for (
+      let attempt = 0;
+      attempt < TEAM_DETECTION_MAX_ATTEMPTS;
+      attempt++
+    ) {
       myTeamLetter = this.getMyTeamLetter();
+      if (myTeamLetter) break;
+
+      const hasAnotherAttempt = attempt + 1 < TEAM_DETECTION_MAX_ATTEMPTS;
+      if (
+        hasAnotherAttempt &&
+        !(await this._waitForRun(TEAM_DETECTION_RETRY_DELAY_MS, runContext))
+      ) {
+        return false;
+      }
     }
     if (!myTeamLetter) {
-      this.api.chat(
+      if (this._isRunActive(runContext)) {
+        this.api.chat(
         `${this.api.getPrefix()} §c${this._t(
           "chat.team_ranking.cannot_detect_team",
           null,
           "Unable to detect your team. Ranking will not be calculated."
         )}`
-      );
-      return;
+        );
+      }
+      return false;
     }
 
     const { teamsData, isSolosMode } = await this.collectTeamsData(
       playerNames,
-      myTeamLetter
+      myTeamLetter,
+      runContext
     );
-    
-    // Display First Rushes (neighboring teams stats) - waits until all done
-    await this.displayFirstRushes(playerNames, teamsData);
-    
-    // Display main team ranking
-    await this.displayRanking(teamsData, isSolosMode, rankingSent);
+
+    if (!this._isRunActive(runContext)) {
+      return false;
+    }
+
+    const rankingDisplayed = await this.displayRanking(
+      teamsData,
+      isSolosMode,
+      false,
+      runContext
+    ); // 主排行优先发送，避免首冲明细把结果拖到下一局
+
+    await this.displayFirstRushes(playerNames, teamsData, runContext); // 首冲明细只作为当前代次的后续消息
+    return rankingDisplayed;
   }
-  async collectTeamsData(playerNames, myTeamLetter) {
+
+  /**
+   * 批量等待真实战绩查询结束，并把接口最终失败保留为 unavailable 而不是 Nick。
+   */
+  async collectTeamsData(
+    playerNames,
+    myTeamLetter,
+    runContext = null
+  ) {
     const teamsData = {};
     const teamPlayerCounts = {};
+    const queue = [];
+    const sourcePlayers = Array.isArray(playerNames) ? playerNames : [];
+    const showYourTeam = Boolean(
+      this.api.config.get("teamRanking.showYourTeam")
+    );
+    const teamLetters = await this._resolvePlayerTeamLetters(
+      sourcePlayers,
+      runContext
+    );
 
-    await Promise.all(
-      playerNames.map(async (playerName) => {
-        const team = this.api.getPlayerTeam(playerName);
-        const teamLetter = this.getTeamLetter(team?.prefix);
+    if (!this._isRunActive(runContext)) {
+      return { teamsData, isSolosMode: false };
+    }
 
-        if (teamLetter) {
-          teamPlayerCounts[teamLetter] =
-            (teamPlayerCounts[teamLetter] || 0) + 1;
+    for (const playerName of sourcePlayers) {
+      const teamLetter = teamLetters.get(playerName);
+      if (!teamLetter) continue;
+
+      teamPlayerCounts[teamLetter] = (teamPlayerCounts[teamLetter] || 0) + 1;
+      const isMyTeam = teamLetter === myTeamLetter;
+      if (isMyTeam && !showYourTeam) continue;
+
+      if (!teamsData[teamLetter]) {
+        teamsData[teamLetter] = {
+          totalFkdr: 0,
+          totalStars: 0,
+          totalWlr: 0,
+          totalWinstreak: 0,
+          totalThreat: 0,
+          playerCount: 0,
+          isMyTeam,
+          players: [],
+        };
+      }
+
+      const realName =
+        this.bwu.resolvedNicks.get(playerName.toLowerCase()) || playerName;
+      const canReuseProxyUuid =
+        realName.toLowerCase() === playerName.toLowerCase();
+      const knownUuid = canReuseProxyUuid
+        ? this.api.getPlayerByName(playerName)?.uuid || null
+        : null; // Denicker 真实名与 Tab 名不同时不假设两者 UUID 一致
+      const playerRecord = {
+        name: playerName,
+        isNicked: false,
+        isUnavailable: true,
+        fkdr: 0,
+        stars: 0,
+        threat: 0,
+        originalName: playerName,
+        realName,
+        stats: null,
+      }; // 先放入不可用占位，真实查询完成后再统一写入玩家统计
+      teamsData[teamLetter].players.push(playerRecord);
+      queue.push({
+        playerName,
+        realName,
+        knownUuid,
+        teamLetter,
+        playerRecord,
+      });
+    }
+
+    const queryResults = await Promise.all(
+      queue.map(async (queuedPlayer) => {
+        const { playerName, realName, knownUuid } = queuedPlayer;
+        let stats = null;
+        try {
+          stats = await this.apiService.getPlayerStats(realName, knownUuid); // 只有真实主备查询完成后才生成排行，取消由新局、结算或 rerank 代次负责
+        } catch (error) {
+          console.error(
+            `[BWU] Unexpected player stats failure for ${playerName}: ${error?.stack ?? error}`
+          );
+          stats = {
+            isNicked: false,
+            unavailable: true,
+            failureReason: "unexpected_error",
+          }; // 单名玩家异常只降级该玩家，不中断整轮队伍统计
         }
-
-        // Include both enemy teams and your team (if showYourTeam is enabled)
-        if (!teamLetter) return;
-        
-        // Skip your team in the normal flow (will be added separately if enabled)
-        const isMyTeam = teamLetter === myTeamLetter;
-        if (isMyTeam && !this.api.config.get("teamRanking.showYourTeam")) {
-          return;
-        }
-
-        const realName =
-          this.bwu.resolvedNicks.get(playerName.toLowerCase()) || playerName;
-        const stats = await this.apiService.getPlayerStats(realName);
-        const isNicked = !stats || stats.isNicked;
-        const fkdr =
-          stats && !stats.isNicked && stats.fkdr !== undefined ? stats.fkdr : 5;
-        const stars =
-          stats && !stats.isNicked && stats.stars !== undefined
-            ? stats.stars
-            : 500;
-        const wlr =
-          stats && !stats.isNicked && stats.wlr !== undefined ? stats.wlr : 3;
-        const winstreak =
-          stats && !stats.isNicked && stats.winstreak !== undefined
-            ? stats.winstreak
-            : 5;
-
-        const threat = this.calculateThreatScore(fkdr, wlr, winstreak, stars);
-
-        if (!teamsData[teamLetter]) {
-          teamsData[teamLetter] = {
-            totalFkdr: 0,
-            totalStars: 0,
-            totalWlr: 0,
-            totalWinstreak: 0,
-            totalThreat: 0,
-            playerCount: 0,
-            isMyTeam: isMyTeam,
-            players: [],
-          };
-        }
-        teamsData[teamLetter].totalFkdr += fkdr;
-        teamsData[teamLetter].totalStars += stars;
-        teamsData[teamLetter].totalWlr += wlr;
-        teamsData[teamLetter].totalWinstreak += winstreak;
-        teamsData[teamLetter].totalThreat += threat;
-        teamsData[teamLetter].playerCount += 1;
-        const hasResolvedName =
-          !isNicked &&
-          typeof realName === "string" &&
-          realName.toLowerCase() !== playerName.toLowerCase();
-        const displayName = hasResolvedName
-          ? `${playerName}(${realName})`
-          : playerName;
-        teamsData[teamLetter].players.push({
-          name: displayName,
-          isNicked,
-          fkdr,
-          stars,
-          threat,
-        });
+        return { ...queuedPlayer, stats };
       })
     );
+
+    if (!this._isRunActive(runContext)) {
+      return { teamsData, isSolosMode: false };
+    }
+
+    for (const {
+      playerName,
+      realName,
+      teamLetter,
+      playerRecord,
+      stats,
+    } of queryResults) {
+      const isNicked = Boolean(stats?.isNicked);
+      const isUnavailable = !stats || Boolean(stats.unavailable);
+      const hasUsableStats = !isNicked && !isUnavailable;
+      const fkdr =
+        hasUsableStats && stats.fkdr !== undefined
+          ? stats.fkdr
+          : isNicked
+            ? 5
+            : 0;
+      const stars =
+        hasUsableStats && stats.stars !== undefined
+          ? stats.stars
+          : isNicked
+            ? 500
+            : 0;
+      const wlr =
+        hasUsableStats && stats.wlr !== undefined
+          ? stats.wlr
+          : isNicked
+            ? 3
+            : 0;
+      const winstreak =
+        hasUsableStats && stats.winstreak !== undefined
+          ? stats.winstreak
+          : isNicked
+            ? 5
+            : 0;
+      const threat = isUnavailable
+        ? 0
+        : this.calculateThreatScore(fkdr, wlr, winstreak, stars);
+
+      teamsData[teamLetter].totalFkdr += fkdr;
+      teamsData[teamLetter].totalStars += stars;
+      teamsData[teamLetter].totalWlr += wlr;
+      teamsData[teamLetter].totalWinstreak += winstreak;
+      teamsData[teamLetter].totalThreat += threat;
+      if (!isUnavailable) {
+        teamsData[teamLetter].playerCount += 1; // 查询失败玩家不参与平均值分母，避免把队伍数据错误压低
+      }
+
+      const hasResolvedName =
+        !isNicked &&
+        !isUnavailable &&
+        typeof realName === "string" &&
+        realName.toLowerCase() !== playerName.toLowerCase();
+      Object.assign(playerRecord, {
+        name: hasResolvedName ? `${playerName}(${realName})` : playerName,
+        isNicked,
+        isUnavailable,
+        fkdr,
+        stars,
+        threat,
+        originalName: playerName,
+        realName,
+        stats,
+      }); // 所有远程查询结束后再一次性写入统计，避免并发任务中途修改已聚合数据
+    }
 
     const myTeamSize = teamPlayerCounts[myTeamLetter] || 1;
     const isSolosMode = myTeamSize <= 1;
@@ -241,11 +434,18 @@ class TeamRanking {
   _getTeamHighlightDetails(team) {
     const highlightedPlayers = (team.players || [])
       .filter(
-        (player) => player.isNicked || player.fkdr >= 1 || player.stars >= 200
+        (player) =>
+          player.isNicked ||
+          player.isUnavailable ||
+          player.fkdr >= 1 ||
+          player.stars >= 200
       )
       .sort((a, b) => {
         if (a.isNicked !== b.isNicked) return a.isNicked ? -1 : 1;
         if (a.isNicked && b.isNicked) return a.name.localeCompare(b.name);
+        if (a.isUnavailable !== b.isUnavailable) {
+          return a.isUnavailable ? 1 : -1;
+        }
         if (b.threat !== a.threat) return b.threat - a.threat;
         if (b.fkdr !== a.fkdr) return b.fkdr - a.fkdr;
         if (b.stars !== a.stars) return b.stars - a.stars;
@@ -259,17 +459,29 @@ class TeamRanking {
         return `${player.name}-nicked`;
       }
 
+      if (player.isUnavailable) {
+        return `${player.name}-?`;
+      }
+
       const formattedFkdr = this._formatCompactFkdr(player.fkdr);
       const roundedStars = Math.round(player.stars);
 
       return `${roundedStars}✫${player.name}-${formattedFkdr}`; // 命中任一阈值时按星数、玩家名和 FKDR 固定发送
     });
 
-    return `[${detailParts.join("；")}]`; // 多名玩家使用全角分号连续分隔
+    return ` [ ${detailParts.join(" | ")} ] `; // 多名玩家使用带空格的竖线分隔
   }
 
-  async displayRanking(teamsData, isSolosMode, rankingSent) {
-    if (rankingSent) return;
+  /**
+   * 构建并按顺序发送当前查询代次的主队伍排行。
+   */
+  async displayRanking(
+    teamsData,
+    isSolosMode,
+    rankingSent,
+    runContext = null
+  ) {
+    if (rankingSent || !this._isRunActive(runContext)) return false;
 
     const useSeparateMessages = this.api.config.get(
       "teamRanking.separateMessages"
@@ -298,14 +510,16 @@ class TeamRanking {
     const myTeam = allTeams.find(team => team.isMyTeam);
 
     if (enemyTeams.length === 0) {
-      this.api.chat(
+      if (this._isRunActive(runContext)) {
+        this.api.chat(
         `${this.api.getPrefix()} §c${this._t(
           "chat.team_ranking.no_enemy_team",
           null,
           "Unable to calculate ranking (no enemy team found)."
         )}`
-      );
-      return;
+        );
+      }
+      return false;
     }
 
     // Limit enemy teams to maxTeams, but don't exceed actual number of teams
@@ -350,23 +564,32 @@ class TeamRanking {
     }
 
     if (useSeparateMessages) {
-      let index = 0;
       for (const part of rankingParts) {
-        setTimeout(() => {
-          this._sendMessage(part);
-        }, index * 350);
-        index++;
+        if (!this._sendMessage(part, runContext)) {
+          return false;
+        }
+        if (!(await this._waitForRun(350, runContext))) {
+          return false;
+        }
       }
     } else {
       const targetMessage = rankingParts.shift();
-      this._sendMessage(targetMessage);
+      if (!this._sendMessage(targetMessage, runContext)) {
+        return false;
+      }
       if (rankingParts.length > 0) {
-        this.sendRankingMessages(rankingParts);
+        if (!(await this.sendRankingMessages(rankingParts, runContext))) {
+          return false;
+        }
       }
     }
+    return true;
   }
 
-  sendRankingMessages(rankingParts) {
+  /**
+   * 将过长排行拆分后顺序发送，发送前再次检查查询代次。
+   */
+  async sendRankingMessages(rankingParts, runContext = null) {
     const messagesToSend = [];
     let currentMessage = "";
     const CHAT_LIMIT = 240;
@@ -386,12 +609,15 @@ class TeamRanking {
     if (currentMessage) {
       messagesToSend.push(currentMessage);
     }
-    for (let i = 0; i < messagesToSend.length; i++) {
-      const msg = messagesToSend[i];
-      setTimeout(() => {
-        this._sendMessage(msg);
-      }, (i + 1) * 350);
+    for (const msg of messagesToSend) {
+      if (!(await this._waitForRun(350, runContext))) {
+        return false;
+      }
+      if (!this._sendMessage(msg, runContext)) {
+        return false;
+      }
     }
+    return true;
   }
 
   /**
@@ -413,12 +639,17 @@ class TeamRanking {
   }
 
   /**
-   * Display stats of neighboring teams at game start
-   * @param {Array<string>} playerNames - List of all player names from /who
-   * @param {Object} teamsData - Team data collected from collectTeamsData
-   */  async displayFirstRushes(playerNames, teamsData) {
+   * 在当前查询代次仍有效时，依次发送相邻首冲队伍的玩家战绩。
+   * @param {Array<string>} playerNames /who 返回的玩家名称列表
+   * @param {Object} teamsData 已收集的队伍统计数据
+   */
+  async displayFirstRushes(playerNames, teamsData, runContext = null) {
     if (!this.api.config.get("teamRanking.firstRushes")) {
-      return;
+      return false;
+    }
+
+    if (!this._isRunActive(runContext)) {
+      return false;
     }
     
     const myTeamLetter = this.getMyTeamLetter();
@@ -472,20 +703,42 @@ class TeamRanking {
       
       // Send header
       const header = `${teamInfo.color}${teamInfo.name} ${ranking > 0 ? `§7(#${ranking})` : ''}§7:`;
-      this._sendMessage(header);
-      await new Promise((resolve) => setTimeout(resolve, MESSAGE_DELAY));
+      if (!this._sendMessage(header, runContext)) {
+        return false;
+      }
+      if (!(await this._waitForRun(MESSAGE_DELAY, runContext))) {
+        return false;
+      }
       
       // Send each player's stats
       for (const playerName of players) {
-        const realName = this.bwu.resolvedNicks.get(playerName.toLowerCase()) || playerName;
-        const stats = await this.apiService.getPlayerStats(realName);
+        if (!this._isRunActive(runContext)) {
+          return false;
+        }
+
+        const storedPlayer = (teamData.players || []).find(
+          (player) => player.originalName === playerName
+        );
+        const realName =
+          storedPlayer?.realName ||
+          this.bwu.resolvedNicks.get(playerName.toLowerCase()) ||
+          playerName;
+        const stats = storedPlayer
+          ? storedPlayer.stats || {
+              isNicked: false,
+              unavailable: true,
+              failureReason: "stats_unavailable",
+            }
+          : await this.apiService.getPlayerStats(realName); // 正常情况下直接复用主排行已经完成的同玩家结果
+
+        if (!this._isRunActive(runContext)) {
+          return false;
+        }
         
-        let ping = null;
-        if (this.api.config.get("stats.showPing.enabled")) {
-          const uuid = await this.apiService.getUuid(realName);
-          if (uuid) {
-            ping = await this.apiService.getPlayerPing(uuid);
-          }
+        const ping = null; // 开局队伍排行和手动 rerank 不访问 Aurora，Ping 不影响星级与 FKDR 统计
+
+        if (!this._isRunActive(runContext)) {
+          return false;
         }
         
         const message = this.bwu.statsFormatter.formatStats(
@@ -496,13 +749,17 @@ class TeamRanking {
           { includePrefix: false }
         );
         
-        this._sendMessage(`  ${message}`);
-        await new Promise((resolve) => setTimeout(resolve, MESSAGE_DELAY));
+        if (!this._sendMessage(`  ${message}`, runContext)) {
+          return false;
+        }
+        if (!(await this._waitForRun(MESSAGE_DELAY, runContext))) {
+          return false;
+        }
       }
     }
     
     // One final delay before returning so main ranking doesn't conflict
-    await new Promise((resolve) => setTimeout(resolve, MESSAGE_DELAY));
+    return this._waitForRun(MESSAGE_DELAY, runContext);
   }
 }
 

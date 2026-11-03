@@ -47,19 +47,39 @@
 - `bw-utilities-core-x-x-x.js`
 - `bw-utilities-src` 文件夹
 
-### 2. 配置 API Key
+### 2. 配置玩家战绩 API
 
-进入游戏后执行：
+默认使用 `NetherAPI -> Hypixel Official API`：优先查询 NetherAPI，失败或超时后自动切换 Hypixel 官方 API。要启用完整主备链路，应分别配置两套接口的 Key；只配置其中一套时仍可使用对应的单源模式：
+
+每个玩家在当前战绩源遇到可重试故障时最多实际请求三次，仍失败后才切换备用源。接口失败不会再触发 15 秒冷却或临时禁用，后续玩家仍会按配置继续查询。
 
 ```text
-/bwu setkey <NetherApi API Key>
+/bwu setnether <NetherAPI Key>
+/bwu sethypixel <Hypixel API Key>
+```
+
+可在插件配置的 `API - 玩家战绩` 中切换查询顺序或强制使用单一接口。Aurora 已从开局 `/who`、`rerank`、队伍排行和对应的 Tab 刷新中移除；其他显式查分场景需要显示 Ping 时才会使用：
+
+```text
 /bwu setaurora <Aurora API Key>
 ```
+
+Hypixel 官方 API 的成功战绩会至少缓存 1 小时；NetherAPI 结果继续使用 `performance.cacheTTL`，避免重复 `/who` 或 `rerank` 快速耗尽官方额度。
 
 ### 3. 验证是否生效
 
 - 输入 `/bwu` 查看命令列表
 - 进入大厅后观察是否出现自动查分信息
+
+### 4. 可选：启用严格 Tab 表格
+
+严格 Tab 表格使用本地资源包，不会向客户端发送服务器资源包请求。
+
+1. 在游戏中执行 `/bwu tabtable pack`，查看 `BWU-TabTable-1.8.9.zip` 的实际路径。
+2. 将该 ZIP 覆盖复制到 `%APPDATA%\.minecraft\resourcepacks`；若此前复制过同名文件，必须替换旧文件，再在 Minecraft 的“资源包”界面启用它。
+3. 执行 `/bwu tabtable ready` 确认已启用资源包，再执行 `/bwu tabtable on` 开启严格表格。
+
+Minecraft 无法让代理可靠检测本地资源包是否启用；若手动关闭该资源包，请执行 `/bwu tabtable unready`，避免 Tab 行出现不可见填充字符。
 
 ## 常用命令
 
@@ -84,11 +104,14 @@
 - `/bwu`  
   查看可用子命令列表。
 
-- `/bwu setkey <apikey>`  
-  设置 NetherApi API Key。
-
 - `/bwu setaurora <apikey>`  
-  设置 Aurora API Key。
+  设置仅供 Ping 查询使用的 Aurora API Key。
+
+- `/bwu sethypixel <apikey>`  
+  设置 Hypixel 官方 API Key，用作玩家战绩主源或备用源。
+
+- `/bwu setnether <apikey>`  
+  设置 NetherAPI Key；默认作为玩家战绩首选源，失败或超时后自动使用 Hypixel 官方 API。
 
 - `/bwu setthreshold <threshold>`  
   设置自动重排队 FKDR 阈值（需为 `>= 0` 的数字）。
@@ -129,6 +152,9 @@
   `setting` 可选：`on|off|kills|deaths|fk|bb|delay`  
   当 `setting=delay` 时，`value` 必须在 `5-10`（秒）。  
   不带参数时显示当前配置。
+
+- `/bwu tabtable <on|off|pack|ready|unready|status>`  
+  管理 Proxhy 风格严格 Tab 表格及其本地资源包确认状态。
 
 ### 组队招募（Find）
 
