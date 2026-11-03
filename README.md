@@ -58,13 +58,15 @@
 /bwu sethypixel <Hypixel API Key>
 ```
 
-可在插件配置的 `API - 玩家战绩` 中切换查询顺序或强制使用单一接口。Aurora 已从开局 `/who`、`rerank`、队伍排行和对应的 Tab 刷新中移除；其他显式查分场景需要显示 Ping 时才会使用：
+可在插件配置的 `API - 玩家战绩` 中切换查询顺序或强制使用单一接口。开局 `/who` 与手动 `rerank` 会先显示战绩，再通过带 `origin=true` 的 Aurora 接口异步查询 Ping；查询成功后补到 Tab，失败或没有样本时不显示 Ping 字段：
 
 ```text
 /bwu setaurora <Aurora API Key>
 ```
 
-Hypixel 官方 API 的成功战绩会至少缓存 1 小时；NetherAPI 结果继续使用 `performance.cacheTTL`，避免重复 `/who` 或 `rerank` 快速耗尽官方额度。
+Hypixel 官方 API 的成功战绩缓存 1 小时，NetherAPI 结果继续使用 `performance.cacheTTL`；成功 Ping 按 `performance.pingCacheTTL` 缓存（默认 60 秒），Urchin 标签和有效的无标签响应缓存 10 分钟。手动 `rerank` 会复用这些 TTL 内的成功结果，避免重复批量请求。
+
+修改 API Key 不会清空已有缓存，也不会取消正在进行的查询；缓存过期后的新请求使用最新配置的 Key。
 
 ### 3. 验证是否生效
 

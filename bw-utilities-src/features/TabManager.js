@@ -11,7 +11,6 @@ class TabManager {
     this.pendingPlayerRetries = new Map();
     this.activePlayerRenders = new Map(); // 按玩家记录当前有效渲染，Denicker 更新真实名时可废弃旧结果
     this.renderGeneration = 0; // 每次 /who、rerank 或切图后递增，阻止旧异步结果回写 Tab
-    this.pingSuppressedGeneration = -1; // 记录禁止 Aurora Ping 的开局 /who 或 rerank 渲染代次
     this.maxPlayerRenderRetries = 4;
     this.playerRenderRetryDelayMs = 400;
     
@@ -160,7 +159,6 @@ class TabManager {
    */
   invalidatePendingRenders() {
     this.renderGeneration++; // 后续异步结果必须属于新的渲染代次
-    this.pingSuppressedGeneration = -1; // 新代次由下一次批量入口重新决定是否允许 Aurora Ping
     this.activePlayerRenders.clear(); // 已在执行的旧渲染完成后不能再覆盖新一轮结果
     for (const [pendingName, pending] of this.pendingPlayerRetries.entries()) {
       clearTimeout(pending.timeoutId);
@@ -192,7 +190,7 @@ class TabManager {
   /**
    * 按固定渲染代次批量查询玩家战绩，网络并发统一交由 API 数据源队列控制。
    */
-  async addPlayersStatsToTabBatch(playerPairs, includePing = true) {
+  async addPlayersStatsToTabBatch(playerPairs) {
     if (!Array.isArray(playerPairs) || playerPairs.length === 0) {
       return;
     }
@@ -203,10 +201,6 @@ class TabManager {
     }
 
     const batchGeneration = this.renderGeneration;
-    this.pingSuppressedGeneration = includePing
-      ? -1
-      : batchGeneration; // 开局自动 /who 与手动 rerank 整轮都不访问 Aurora Ping
-
     await Promise.all(
       queue.map((currentPair) =>
         this.addPlayerStatsToTab(
@@ -454,21 +448,27 @@ class TabManager {
     resolvedPlayerName,
     displayUuid,
     stats,
-    generation
+    generation,
+    renderToken
   ) {
-    const statsUuid = await this.apiService.getUuid(resolvedPlayerName);
+    const statsUuid = stats.uuid || await this.apiService.getUuid(resolvedPlayerName);
     if (!statsUuid || generation !== this.renderGeneration) {
       return;
     }
 
     const ping = await this.apiService.getPlayerPing(statsUuid);
-    if (ping === null || generation !== this.renderGeneration) {
+    if (
+      ping === null ||
+      generation !== this.renderGeneration ||
+      !this.api.config.get("stats.showPing.enabled")
+    ) {
       return;
     }
 
     const managedEntry = this._findManagedPlayerEntry(originalPlayerName);
     if (
       !managedEntry?.data ||
+      managedEntry.data.renderToken !== renderToken ||
       managedEntry.data.uuid !== displayUuid ||
       String(managedEntry.data.resolvedName || "").toLowerCase() !==
         resolvedPlayerName.toLowerCase()
@@ -490,13 +490,6 @@ class TabManager {
     if (displaySuffix) {
       this._applyDisplayNameSuffix(displayUuid, displaySuffix); // 仅更新仍受管的同一玩家，避免迟到 Ping 写回旧局
     }
-  }
-
-  /**
-   * 判断当前 Tab 渲染代次是否允许访问可选的 Aurora Ping 接口。
-   */
-  _shouldFetchPingForGeneration(generation) {
-    return generation !== this.pingSuppressedGeneration;
   }
 
   /**
@@ -600,11 +593,19 @@ class TabManager {
         return; // rerank 或切图后只允许新一轮结果修改 Tab
       }
 
+      const shouldFetchPing =
+        this.api.config.get("stats.showPing.enabled") &&
+        stats &&
+        !stats.isNicked &&
+        !stats.unavailable;
+      const cachedPing = shouldFetchPing
+        ? this.apiService.getCachedPlayerPing(stats.uuid)
+        : null; // 已有成功 Ping 直接用于首帧，缓存未命中时不等待网络
       const statsSuffix = this.statsFormatter.formatStats(
         "tab",
         finalNameForStats,
         stats,
-        null
+        cachedPing
       );
 
       // Cache the regular stats suffix for alternation
@@ -629,22 +630,21 @@ class TabManager {
         type: "auto-stats",
         uuid: playerUuid,
         resolvedName: finalNameForStats,
+        renderToken, // 同名玩家在当前代次重新渲染后，旧 Ping 也不得覆盖新战绩
       });
       this.startDisplayRefreshLoop(); // 开始周期性重刷，覆盖玩家死亡/复活后的颜色切换
 
       if (
-        this._shouldFetchPingForGeneration(generation) &&
-        this.api.config.get("stats.showPing.enabled") &&
-        stats &&
-        !stats.isNicked &&
-        !stats.unavailable
+        shouldFetchPing &&
+        cachedPing === null
       ) {
         void this._refreshPlayerPingSuffix(
           originalPlayerName,
           finalNameForStats,
           playerUuid,
           stats,
-          generation
+          generation,
+          renderToken
         ).catch((error) => {
           this.api.debugLog(
             `[BWU TabManager] Failed to refresh ping for ${originalPlayerName}: ${error?.message ?? error}`

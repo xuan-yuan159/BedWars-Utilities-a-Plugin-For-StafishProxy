@@ -35,7 +35,6 @@ class ApiService {
     this.pingRequestQueue = []; // Ping 与战绩查询分开限流，接口异常时不会拖垮主查询链路
     this.activePingRequests = 0; // 记录当前占用 Aurora Ping 网络槽位的请求数
     this.pendingUrchinTagRequests = new Map(); // 合并同一玩家的并发 Urchin 标签查询
-    this.urchinTagRequestEpoch = 0; // 更换 Urchin Key 后隔离旧请求结果
   }
 
   /**
@@ -233,7 +232,7 @@ class ApiService {
    */
   _normalizeUuid(uuid) {
     if (typeof uuid !== "string") return "";
-    const normalizedUuid = uuid.replaceAll("-", "").trim();
+    const normalizedUuid = uuid.replaceAll("-", "").trim().toLowerCase(); // 大小写不同的同一 UUID 必须命中同一个缓存和 pending 请求
     return /^[0-9a-f]{32}$/i.test(normalizedUuid)
       ? normalizedUuid
       : ""; // 无效代理数据不发送给远程接口，转而尝试名称查询
@@ -257,20 +256,6 @@ class ApiService {
   }
 
   /**
-   * 为当前 NetherAPI Key 生成不暴露原文的稳定指纹。
-   */
-  _getNetherApiKeyFingerprint() {
-    const netherApiKey = this._getNetherApiKey() || "no_key";
-    let keyFingerprint = 2166136261;
-    for (let index = 0; index < netherApiKey.length; index++) {
-      keyFingerprint ^= netherApiKey.charCodeAt(index);
-      keyFingerprint = Math.imul(keyFingerprint, 16777619); // 使用轻量指纹区分 Key 变更，不记录或输出原始 Key
-    }
-
-    return keyFingerprint >>> 0;
-  }
-
-  /**
    * 读取有效的 Hypixel 官方 API Key，未配置时返回空值。
    */
   _getHypixelApiKey() {
@@ -285,20 +270,6 @@ class ApiService {
     }
 
     return normalizedApiKey;
-  }
-
-  /**
-   * 为当前 Hypixel API Key 生成不暴露原文的稳定指纹。
-   */
-  _getHypixelApiKeyFingerprint() {
-    const hypixelApiKey = this._getHypixelApiKey() || "no_key";
-    let keyFingerprint = 2166136261;
-    for (let index = 0; index < hypixelApiKey.length; index++) {
-      keyFingerprint ^= hypixelApiKey.charCodeAt(index);
-      keyFingerprint = Math.imul(keyFingerprint, 16777619); // 使用轻量指纹区分 Hypixel Key 变更，不记录或输出原始 Key
-    }
-
-    return keyFingerprint >>> 0;
   }
 
   /**
@@ -346,13 +317,6 @@ class ApiService {
   }
 
   /**
-   * 为当前查询模式和两套 API Key 生成不暴露原始 Key 的缓存命名空间。
-   */
-  _getPlayerStatsCacheNamespace(providerMode) {
-    return `${providerMode}:${this._getNetherApiKeyFingerprint()}:${this._getHypixelApiKeyFingerprint()}`;
-  }
-
-  /**
    * 清空尚未开始的数据源请求，活动请求由控制器中止后自然释放槽位。
    */
   _invalidatePlayerStatsProviderQueues() {
@@ -369,9 +333,9 @@ class ApiService {
   }
 
   /**
-   * 放弃加入上一轮尚未完成的 UUID/战绩请求，并按需清除成功缓存。
+   * 取消上一轮尚未完成的 UUID、战绩和 Ping 请求，保留有效缓存供下一轮复用。
    */
-  invalidatePendingPlayerStatsRequests(clearStatsCache = false) {
+  invalidatePendingPlayerStatsRequests() {
     this.requestEpoch++; // 旧 Promise 仍可自然结束，但新查询不会再共享它们
     for (const controller of this.playerStatsRequestControllers.values()) {
       controller.abort(); // 立即释放旧 UUID、NetherAPI 与 Hypixel 请求占用的并发槽位
@@ -390,33 +354,6 @@ class ApiService {
     this.pendingPingRequests.clear(); // 新一轮 Tab 不再复用已经取消的旧 Ping Promise
     this._invalidatePlayerStatsProviderQueues(); // 清理尚未占用网络槽位的旧同源请求
     this.pendingPlayerStatsRequests.clear(); // 新代次不保留旧 Promise 引用，完成回调也不会误删新请求
-    if (clearStatsCache) {
-      this.cache.clearPlayerStats(); // 手动 rerank 要求重新读取最新战绩
-    }
-  }
-
-  /**
-   * API Key 变更后取消旧战绩请求并清理缓存，但不改变 Aurora Ping 状态。
-   */
-  resetPlayerStatsProviderState(provider = null) {
-    this.requestEpoch++; // 新 Key 必须使用新的查询代次，不能复用旧 Key 的进行中 Promise
-    for (const controller of this.playerStatsRequestControllers.values()) {
-      controller.abort(); // 中止仍在使用旧 Key 的玩家战绩请求
-    }
-    this.playerStatsRequestControllers.clear();
-    for (const controller of this.uuidRequestControllers.values()) {
-      controller.abort(); // 旧战绩链仍在解析 UUID 时也立即释放网络请求
-    }
-    this.uuidRequestControllers.clear();
-    this.pendingUuidRequests.clear();
-    this._invalidatePlayerStatsProviderQueues(); // 丢弃所有尚未开始的旧 Key 数据源请求
-    this.pendingPlayerStatsRequests.clear();
-    this.cache.clearPlayerStats();
-    if (provider) {
-      this.loggedPlayerStatsWarnings.delete(`${provider}_not_configured`); // 新 Key 配置后允许重新输出该数据源的有效故障信息
-    } else {
-      this.loggedPlayerStatsWarnings.clear();
-    }
   }
 
   /**
@@ -763,7 +700,6 @@ class ApiService {
     if (!normalizedName) {
       return { isNicked: false, unavailable: true, failureReason: "empty_name" };
     }
-
     const resolvedName = this._getResolvedNameFromDenicker(normalizedName);
     if (!resolvedName && this._isKnownNick(normalizedName)) {
       return { isNicked: true, unavailable: false, failureReason: "nicked" }; // Denicker 已确认的未解析 Nick 无需等待远程 API
@@ -777,8 +713,7 @@ class ApiService {
       ? null
       : this._normalizeUuid(knownUuid) || proxyUuid || null; // Denicker 真实名禁止沿用 Nick UUID，普通玩家在合并请求前优先锁定 /who 或代理 UUID
     const providerMode = this._getPlayerStatsProviderMode();
-    const cacheNamespace = this._getPlayerStatsCacheNamespace(providerMode);
-    const cacheKey = `${cacheNamespace}:${lookupName.toLowerCase()}`; // 按模式和 Key 隔离成功缓存
+    const cacheKey = `${providerMode}:${lookupName.toLowerCase()}`; // 按数据源模式缓存，Key 变化不影响成功结果复用
     const uuidRequestScope = lookupUuid || "resolve_uuid";
     const requestKey = `${this.requestEpoch}:${cacheKey}:${uuidRequestScope}`; // 已有 UUID 的强查询不复用早期无 UUID 请求，避免直接继承 uuid_unavailable
     const cached = this.cache.getPlayerStats(cacheKey);
@@ -930,8 +865,15 @@ class ApiService {
       }
 
       if (result.success && result.player) {
-        const relevantStats = this._parsePlayerStats(result.player, provider);
+        const relevantStats = this._parsePlayerStats(result.player, provider, uuid);
         if (requestEpoch === this.requestEpoch) {
+          this.cache.setUuid(playerName, uuid); // 已通过战绩源验证的查询名可复用该 UUID
+          const confirmedName = String(
+            result.player.displayname || result.player.playername || playerName
+          ).trim();
+          if (confirmedName) {
+            this.cache.setUuid(confirmedName, uuid); // 真实显示名与 UUID 一起缓存，供后续 Ping/Tag 使用
+          }
           const providerCacheTtlMs = provider === "hypixel"
             ? HYPIXEL_PLAYER_CACHE_TTL_MS
             : null; // 官方 API 结果使用独立长缓存，NetherAPI 继续服从用户配置
@@ -983,7 +925,7 @@ class ApiService {
           headers: {
             Accept: "application/json",
             "API-Key": apiKey, // NetherAPI 使用 API-Key 请求头鉴权
-            "User-Agent": "BedWarsUtilities/2.2.0", // 标记当前插件版本，便于数据源侧排查请求
+            "User-Agent": "BedWarsUtilities/2.2.1", // 标记当前插件版本，便于数据源侧排查请求
           },
           signal, // 新局、切图或 rerank 时中止旧 NetherAPI 请求
         },
@@ -1072,9 +1014,9 @@ class ApiService {
           headers: {
             Accept: "application/json",
             "API-Key": apiKey, // Hypixel 官方接口使用 API-Key 请求头鉴权
-            "User-Agent": "BedWarsUtilities/2.2.0", // 标记当前插件版本，便于官方接口侧排查请求
+            "User-Agent": "BedWarsUtilities/2.2.1", // 标记当前插件版本，便于官方接口侧排查请求
           },
-          signal, // 新局、切图、换 Key 或 rerank 时中止旧 Hypixel 请求
+          signal, // 新局、切图或 rerank 时中止旧 Hypixel 请求
         },
         {
           timeoutMs: HYPIXEL_PLAYER_TIMEOUT_MS,
@@ -1188,9 +1130,9 @@ class ApiService {
   }
 
   /**
-   * 将 NetherAPI 与 Hypixel 官方玩家结构转换为插件统一战绩格式。
+   * 将接口战绩字段转换为统一格式，并携带已验证的真实玩家身份供其他 API 复用。
    */
-  _parsePlayerStats(player, source) {
+  _parsePlayerStats(player, source, expectedUuid = null) {
     const rankDisplay = this._getRankDisplay(player);
     const stats = player.stats?.Bedwars || {};
     const finalKills = this._normalizeStatNumber(stats.final_kills_bedwars);
@@ -1203,6 +1145,8 @@ class ApiService {
       isNicked: false,
       unavailable: false,
       source, // 保存实际成功的数据源，便于启动提示和故障排查
+      uuid: this._normalizeUuid(player.uuid) || this._normalizeUuid(expectedUuid), // 战绩源确认的 UUID 可直接供 Aurora 和 Urchin 查询使用
+      playerName: String(player.displayname || player.playername || "").trim(), // 记录数据源返回的真实名称，Nick 不会污染身份查询
       stars: this._normalizeStatNumber(
         player.achievements?.bedwars_level
       ),
@@ -1282,23 +1226,24 @@ class ApiService {
    * @returns {Promise<Array<object> | null>} 标签列表；无法查询时返回 null
    */
   async getPlayerTags(playerName) {
-    const apiKey = this.api.config.get("main.urchinApiKey"); // 读取独立的 Urchin API Key
-    if (!apiKey || typeof apiKey !== "string" || apiKey.trim() === "") {
-      return null; // 未配置 Key 时不影响原有自动战绩流程
-    }
-
-    const normalizedName = String(playerName || "").trim();
+    const rawName = String(playerName || "").trim();
+    const normalizedName = this._normalizeUuid(rawName) || rawName;
     if (!normalizedName) return null;
 
     const cachedTags = this.cache.getUrchinTags(normalizedName);
     if (cachedTags !== null) return cachedTags;
 
-    const requestEpoch = this.urchinTagRequestEpoch;
-    const requestKey = `${requestEpoch}:${normalizedName.toLowerCase()}`; // Key 变更后同名请求进入新代次
+    const configuredApiKey = this.api.config.get("main.urchinApiKey");
+    const apiKey = typeof configuredApiKey === "string" ? configuredApiKey.trim() : "";
+    if (!apiKey) {
+      return null; // 未配置 Key 时只返回已有缓存，不启动新请求
+    }
+
+    const requestKey = normalizedName.toLowerCase(); // 同名或同 UUID 的并发标签请求共享同一网络结果
     const pendingRequest = this.pendingUrchinTagRequests.get(requestKey);
     if (pendingRequest) return pendingRequest;
 
-    const request = this._fetchPlayerTags(normalizedName, apiKey.trim(), requestEpoch)
+    const request = this._fetchPlayerTags(normalizedName, apiKey)
       .finally(() => {
         if (this.pendingUrchinTagRequests.get(requestKey) === request) {
           this.pendingUrchinTagRequests.delete(requestKey); // 查询结束后允许缓存过期时重新请求
@@ -1309,9 +1254,9 @@ class ApiService {
   }
 
   /**
-   * 请求 Urchin 玩家标签，仅缓存有效响应并丢弃旧 Key 请求的迟到结果。
+   * 请求 Urchin 玩家标签，仅缓存有效响应，网络故障不污染空标签缓存。
    */
-  async _fetchPlayerTags(playerName, apiKey, requestEpoch) {
+  async _fetchPlayerTags(playerName, apiKey) {
     try {
       const { response, data } = await this._fetchJsonWithTimeout(
         `${URCHIN_API_BASE_URL}/v3/player/tags?player=${encodeURIComponent(
@@ -1324,6 +1269,7 @@ class ApiService {
       );
 
       if (response.status === 404) {
+        this.cache.setUrchinTags(playerName, []); // 有效的未找到响应按无标签缓存十分钟，避免大厅重复查询
         return []; // 未找到玩家或标签时按无标签处理
       }
 
@@ -1334,12 +1280,22 @@ class ApiService {
         return null;
       }
 
-      const tags = Array.isArray(data?.tags) ? data.tags : [];
-      if (
-        Array.isArray(data?.tags) &&
-        requestEpoch === this.urchinTagRequestEpoch
-      ) {
-        this.cache.setUrchinTags(playerName, tags); // 成功的有标签或空标签响应统一缓存十分钟
+      if (!Array.isArray(data?.tags)) {
+        console.error(
+          `[BWU URCHIN API] Invalid tags response for ${playerName}: missing tags array`
+        );
+        return null; // 畸形响应不是空标签，不得错误缓存成有效结果
+      }
+
+      const tags = data.tags;
+      this.cache.setUrchinTags(playerName, tags); // 成功的有标签或空标签响应统一缓存十分钟
+      const responseUuid = this._normalizeUuid(data.uuid);
+      if (responseUuid && responseUuid !== this._normalizeUuid(playerName)) {
+        this.cache.setUrchinTags(responseUuid, tags); // 同一结果同时覆盖 UUID 查询键，避免名称与 UUID 重复请求
+      }
+      const responseName = String(data.displayname || "").trim();
+      if (responseName && responseName.toLowerCase() !== playerName.toLowerCase()) {
+        this.cache.setUrchinTags(responseName, tags); // Urchin 确认的真实名也复用同一成功结果
       }
       return tags;
     } catch (error) {
@@ -1351,15 +1307,6 @@ class ApiService {
       );
       return null;
     }
-  }
-
-  /**
-   * 更换 Urchin API Key 后清理标签缓存并隔离尚未完成的旧请求。
-   */
-  resetUrchinTagProviderState() {
-    this.urchinTagRequestEpoch++; // 旧请求完成后不得把旧凭证结果写入新缓存
-    this.pendingUrchinTagRequests.clear();
-    this.cache.clearUrchinTags();
   }
 
   /**
@@ -1419,16 +1366,12 @@ class ApiService {
   }
 
   /**
-   * Aurora Ping Key 变更后清理进行中请求引用与旧缓存。
+   * 读取尚未过期的 Aurora Ping 缓存，不触发任何网络请求。
    */
-  resetPingProviderState() {
-    for (const controller of this.pingRequestControllers.values()) {
-      controller.abort(); // 更换 Key 后禁止旧 Key 的响应覆盖新状态
-    }
-    this.pingRequestControllers.clear();
-    this._clearQueuedPingRequests(); // 更换 Key 后丢弃尚未使用旧 Key 发出的排队请求
-    this.pendingPingRequests.clear(); // 旧请求可以自然完成，但新 Key 不再复用旧 Promise
-    this.cache.clearPing();
+  getCachedPlayerPing(uuid) {
+    const normalizedUuid = this._normalizeUuid(uuid);
+    if (!normalizedUuid) return null;
+    return this.cache.getPing(normalizedUuid);
   }
 
   /**
@@ -1442,8 +1385,7 @@ class ApiService {
     if (cached !== null) return cached;
 
     const rawApiKey = this.api.config.get("main.auroraApiKey");
-    const apiKey =
-      typeof rawApiKey === "string" ? rawApiKey.trim() : "";
+    const apiKey = typeof rawApiKey === "string" ? rawApiKey.trim() : "";
     if (!apiKey || apiKey === "YOUR_AURORA_API_KEY_HERE") return null;
 
     const pendingRequest = this.pendingPingRequests.get(normalizedUuid);
@@ -1483,7 +1425,7 @@ class ApiService {
         `https://bordic.xyz/api/v2/resources/ping?origin=true&key=${encodeURIComponent(
           apiKey
         )}&uuid=${encodeURIComponent(uuid)}`, // 对查询参数编码，避免特殊字符破坏 Aurora 请求
-        { signal }, // 新局、切图或更换 Key 时中止旧 Ping 请求
+        { signal }, // 新局、切图或 rerank 时中止旧 Ping 请求
         {
           timeoutMs: AURORA_PING_TIMEOUT_MS,
           maxAttempts: AURORA_PING_MAX_ATTEMPTS, // 当前 Ping 查询最多实际请求三次
@@ -1517,10 +1459,15 @@ class ApiService {
 
       if (!Array.isArray(data.data) || data.data.length === 0) return null;
 
-      const rawAverage = Number(data.data[0].avg);
-      if (!Number.isFinite(rawAverage)) return null;
+      const rawPing = data.data[0]?.avg;
+      if (rawPing === null || rawPing === undefined || rawPing === "") return null;
+      const rawAverage = Number(rawPing);
+      if (!Number.isFinite(rawAverage) || rawAverage < 0) return null;
 
       const avgPing = Math.round(rawAverage);
+      if (signal?.aborted) {
+        return null; // 对局切换或显式取消后丢弃迟到响应
+      }
       this.cache.setPing(uuid, avgPing);
       return avgPing;
     } catch (error) {

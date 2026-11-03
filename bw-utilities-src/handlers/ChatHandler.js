@@ -72,7 +72,7 @@ class ChatHandler {
         this.api.config.get("autoStats.checkTags")
       ) {
         // 仅在成功获取真实战绩后继续查询 Urchin 标签
-        await this.displayAutoTagsForPlayer(senderName);
+        await this.displayAutoTagsForPlayer(senderName, stats); // 使用已确认的 UUID 查询标签，避免 Nick 名称造成重复请求
       }
 
       checkedPlayers.add(senderName.toLowerCase());
@@ -140,8 +140,9 @@ class ChatHandler {
    * 查询并输出玩家的 Urchin 标签；没有标签或查询失败时不显示消息。
    * @param {string} playerName 玩家名称
    */
-  async displayAutoTagsForPlayer(playerName) {
-    const tags = await this.apiService.getPlayerTags(playerName);
+  async displayAutoTagsForPlayer(playerName, stats = null) {
+    const tagLookup = stats?.uuid || stats?.playerName || playerName;
+    const tags = await this.apiService.getPlayerTags(tagLookup); // Urchin 支持 UUID 查询，缓存按同一真实身份复用
     if (!Array.isArray(tags) || tags.length === 0) {
       return;
     }
@@ -190,7 +191,7 @@ class ChatHandler {
       !stats.isNicked &&
       !stats.unavailable
     ) {
-      const uuid = await this.apiService.getUuid(playerName);
+      const uuid = stats.uuid || await this.apiService.getUuid(playerName); // 复用战绩响应确认的 UUID，避免再发 Mojang 请求
       if (uuid) {
         ping = await this.apiService.getPlayerPing(uuid);
       }

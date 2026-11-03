@@ -138,7 +138,7 @@ class BedWarsUtilities {
     this.activeRankingRunId = null;
     this.rankingSentThisMatch = false;
     this.forceRankingOnNextWho = true; // 下一条 ONLINE 列表只启动这一轮手动排行
-    this.apiService.invalidatePendingPlayerStatsRequests(false); // 手动 rerank 中止旧请求并重算排行，但复用 TTL 内成功战绩以避免整局重复请求和限流
+    this.apiService.invalidatePendingPlayerStatsRequests(); // 手动 rerank 中止旧请求并重算排行，但复用 TTL 内成功战绩以避免整局重复请求和限流
     this.tabManager.invalidatePendingRenders(); // 即使指令入口未先清空 Tab，也不会接收上一轮结果
     this.api.debugLog(
       `[BWU] Ranking refresh requested for generation ${this.rankingRunSequence}`
@@ -569,7 +569,7 @@ class BedWarsUtilities {
   }
 
   /**
-   * 处理一轮 ONLINE 玩家列表，并保证同一时刻只有最新排行任务可以发送结果。
+   * 并行处理本轮队伍排行与 Tab 战绩，仅允许最新排行发送，Ping 在后台补充。
    */
   async processPlayerData(originalPlayerNames, resolvedPlayerNames) {
     // 排行流程与 Tab 渲染并行，但排行发送权由唯一查询代次控制。
@@ -618,7 +618,7 @@ class BedWarsUtilities {
       resolvedName: resolvedPlayerNames[index] || originalName,
     }));
 
-    await this.tabManager.addPlayersStatsToTabBatch(playerPairs, false); // 开局 /who 与 rerank 只查 Nether/Hypixel 战绩，不触发 Aurora Ping
+    await this.tabManager.addPlayersStatsToTabBatch(playerPairs); // 开局 /who 与 rerank 先渲染战绩，Aurora Ping 在后台成功后补充
   }
 
   _handlePartyJoinMessage(cleanMessage) {

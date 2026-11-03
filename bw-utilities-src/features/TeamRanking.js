@@ -735,7 +735,7 @@ class TeamRanking {
           return false;
         }
         
-        const ping = null; // 开局队伍排行和手动 rerank 不访问 Aurora，Ping 不影响星级与 FKDR 统计
+        const ping = this.apiService.getCachedPlayerPing(stats?.uuid); // 只使用 Tab 后台已成功缓存的 Ping，不等待或重复请求网络
 
         if (!this._isRunActive(runContext)) {
           return false;

@@ -303,11 +303,17 @@ class StatsFormatter {
     return stats.rank;
   }
 
+  /**
+   * 格式化单项战绩，缺失或无效的 Ping 直接省略，不生成问号占位。
+   */
   _formatStat({ stats, ping, mode, definition, statConfig }) {
     const statKey = definition.dataKey;
     let value = null;
 
     if (statKey === "ping") {
+      if (typeof ping !== "number" || !Number.isFinite(ping) || ping < 0) {
+        return null; // 等待中、无样本或请求失败均隐藏 Ping，合法的零延迟仍可显示
+      }
       value = ping;
     } else if (stats[statKey] !== undefined && stats[statKey] !== null) {
       value = stats[statKey];

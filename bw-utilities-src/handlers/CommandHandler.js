@@ -343,9 +343,6 @@ class CommandHandler {
     }
 
     this.api.config.set("main.netherApiKey", trimmedKey); // 保存 NetherAPI API Key，默认主查询会优先使用
-    this.bwu.cancelRankingRun("NetherAPI key changed", false); // Key 切换期间禁止旧排行继续发送不完整结果
-    this.tabManager.invalidatePendingRenders(); // 旧 Key 的 Tab 查询完成后不得覆盖新配置状态
-    this.apiService.resetPlayerStatsProviderState("nether"); // 中止旧 Key 请求并清除战绩缓存和旧失败结果
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.nether_set",
@@ -385,9 +382,6 @@ class CommandHandler {
     }
 
     this.api.config.set("main.hypixelApiKey", trimmedKey); // 保存 Hypixel 官方 API Key，仅用于玩家战绩查询
-    this.bwu.cancelRankingRun("Hypixel API key changed", false); // Key 切换期间禁止旧排行继续发送不完整结果
-    this.tabManager.invalidatePendingRenders(); // 旧 Key 的 Tab 查询完成后不得覆盖新配置状态
-    this.apiService.resetPlayerStatsProviderState("hypixel"); // 新 Key 立即脱离旧请求、缓存和旧失败结果
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.hypixel_set",
@@ -427,7 +421,6 @@ class CommandHandler {
     }
 
     this.api.config.set("main.auroraApiKey", trimmedKey); // 此 Key 仅用于可选 Aurora Ping，不参与玩家战绩查询
-    this.apiService.resetPingProviderState(); // 新 Ping Key 立即中止旧请求并清除缓存
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.aurora_set",
@@ -467,7 +460,6 @@ class CommandHandler {
     }
 
     this.api.config.set("main.urchinApiKey", trimmedKey); // 保存 Urchin API Key
-    this.apiService.resetUrchinTagProviderState(); // 新 Key 立即清理旧标签缓存并隔离旧请求结果
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.urchin_set",
@@ -1164,7 +1156,7 @@ class CommandHandler {
           !stats.isNicked &&
           !stats.unavailable
         ) {
-          const uuid = await this.apiService.getUuid(realName);
+          const uuid = stats.uuid || await this.apiService.getUuid(realName); // 复用战绩响应确认的 UUID，避免重复解析名称
           if (uuid) {
             ping = await this.apiService.getPlayerPing(uuid);
           }

@@ -51,25 +51,20 @@ class CacheManager {
   }
 
   /**
-   * 清空玩家战绩缓存，使 API Key 或查询源配置变更立即生效。
-   */
-  clearPlayerStats() {
-    this.playerStatsCache.clear();
-  }
-
-  /**
    * 读取尚未过期的 Ping，并及时移除过期项。
    */
   getPing(uuid) {
+    const uuidKey = String(uuid || "").replaceAll("-", "").trim().toLowerCase(); // 统一 UUID 格式，避免大小写或连字符拆分同一缓存
+    if (!uuidKey) return null;
     const pingCacheTTL =
       (this.api.config.get("performance.pingCacheTTL") || 60) * 1000;
-    const cached = this.pingCache.get(uuid);
+    const cached = this.pingCache.get(uuidKey);
 
     if (cached && Date.now() - cached.timestamp < pingCacheTTL) {
       return cached.data;
     }
     if (cached) {
-      this.pingCache.delete(uuid); // 访问到过期 Ping 时立即释放内存
+      this.pingCache.delete(uuidKey); // 访问到过期 Ping 时立即释放内存
     }
     return null;
   }
@@ -78,19 +73,14 @@ class CacheManager {
    * 写入 Ping 并限制缓存容量。
    */
   setPing(uuid, ping) {
+    const uuidKey = String(uuid || "").replaceAll("-", "").trim().toLowerCase(); // 写入时同样规范化，避免不同调用格式重复存储
+    if (!uuidKey || !Number.isFinite(ping) || ping < 0) return;
     this._setBoundedCacheEntry(
       this.pingCache,
-      uuid,
+      uuidKey,
       { data: ping, timestamp: Date.now() },
       MAX_PING_CACHE_ENTRIES
     ); // 超过容量时移除最早写入的 Ping
-  }
-
-  /**
-   * 清空 Ping 缓存，使 Aurora Key 变更立即生效。
-   */
-  clearPing() {
-    this.pingCache.clear();
   }
 
   /**
@@ -122,13 +112,6 @@ class CacheManager {
       { data: tags, timestamp: Date.now() },
       MAX_URCHIN_TAG_CACHE_ENTRIES
     ); // 包括空标签列表在内，只缓存有效接口响应
-  }
-
-  /**
-   * 清空 Urchin 标签缓存，使更换 API Key 后立即使用新凭证查询。
-   */
-  clearUrchinTags() {
-    this.urchinTagCache.clear();
   }
 
   /**
