@@ -264,30 +264,23 @@ class UrchinPlugin {
                 }
                 
                 if (resolvedNicks.length > 0) {
-                    this.batchCheckUrchinTags(resolvedNicks).then(response => {
-                        if (lookupEpoch !== this.lookupEpoch) return;
-                        for (const realName in response.players) {
-                            const tags = response.players[realName];
+                    this.batchCheckUrchinTags(resolvedNicks, {
+                        onResult: (result) => {
+                            if (lookupEpoch !== this.lookupEpoch || !Array.isArray(result)) return;
+
+                            const [realName, tags] = result;
                             const nickName = nickMappings.get(realName);
-                            
-                            if (tags && tags.length > 0 && nickName) {
-                                this.displayDenickedTags(nickName, realName, tags);
-                                
-                                if (this.api.config.get('modifyDisplayNames.enabled')) {
-                                    const player = this.api.getPlayerByName(nickName);
-                                    if (player) {
-                                        const priorityTag = this.getHighestPriorityTag(tags);
-                                        const tagIcon = this.getTagIcon(priorityTag.type);
-                                        const tagColor = this.getTagColor(priorityTag.type);
-                                        const tagSuffix = ` §8[§${tagColor}${tagIcon}§8]§r`;
-                                        
-                                        this.taggedDisplayNames.set(player.uuid, { username: nickName, tag: priorityTag, realName: realName });
-                                        this.api.appendDisplayNameSuffix(player.uuid, tagSuffix);
-                                    }
-                                }
+                            if (!Array.isArray(tags) || tags.length === 0 || !nickName) return;
+
+                            this.displayDenickedTags(nickName, realName, tags);
+
+                            if (this.api.config.get('modifyDisplayNames.enabled')) {
+                                const priorityTag = this.getHighestPriorityTag(tags);
+                                this._applyTaggedDisplayName(nickName, priorityTag, realName);
                             }
                         }
-                        
+                    }).then(response => {
+                        if (lookupEpoch !== this.lookupEpoch) return;
                         if (Object.keys(response.players).some(name => response.players[name]?.length > 0)) {
                             if (this.api.config.get('alerts.audioAlerts.enabled')) {
                                 this.api.sound('note.pling');
@@ -421,7 +414,7 @@ class UrchinPlugin {
      * 显示批量标签结果，并明确反馈有标签或没有标签。
      */
     displayTagResults(response, usernames, options = {}) {
-        const { infoOnly = false } = options;
+        const { infoOnly = false, displayPlayers = true } = options;
         let hasAnyTags = false;
         const players = response?.players || {}; // 防止异常响应导致结果反馈中断
         const errors = response?.errors || []; // 单个玩家查询失败时仍显示其他成功结果
@@ -431,11 +424,8 @@ class UrchinPlugin {
             
             if (tags && tags.length > 0) {
                 hasAnyTags = true;
-                this.displayTagMessage(username, tags, infoOnly);
-                
-                if (!infoOnly) {
-                    const priorityTag = this.getHighestPriorityTag(tags);
-                    this.updatePlayerDisplayName(username, priorityTag);
+                if (displayPlayers) {
+                    this.displayTagLookupResult(username, tags, infoOnly);
                 }
             }
         }
@@ -452,6 +442,20 @@ class UrchinPlugin {
             return;
         }
         this.sendInfoMessage(`${action} ${usernames.length} player${usernames.length === 1 ? '' : 's'} - ${result}`);
+    }
+
+    /**
+     * 立即显示单个玩家的标签结果，并同步更新 Tab 后缀。
+     */
+    displayTagLookupResult(username, tags, infoOnly = false) {
+        if (!Array.isArray(tags) || tags.length === 0) return false;
+
+        this.displayTagMessage(username, tags, infoOnly);
+        if (!infoOnly) {
+            const priorityTag = this.getHighestPriorityTag(tags);
+            this.updatePlayerDisplayName(username, priorityTag);
+        }
+        return true;
     }
 
     handleSetKeyCommand(apiKey) {
@@ -615,9 +619,21 @@ class UrchinPlugin {
 
         this.sendInfoMessage(`Checking Urchin tags for ${filteredUsernames.length} player${filteredUsernames.length === 1 ? '' : 's'}...`); // 开始查询时立即反馈
         
-        this.batchCheckUrchinTags(filteredUsernames).then(response => {
+        this.batchCheckUrchinTags(filteredUsernames, {
+            onResult: (result) => {
+                if (lookupEpoch !== this.lookupEpoch || !Array.isArray(result)) return;
+
+                const [username, tags] = result;
+                if (Array.isArray(tags) && tags.length > 0) {
+                    this.displayTagLookupResult(username, tags, false);
+                }
+            }
+        }).then(response => {
             if (lookupEpoch !== this.lookupEpoch) return;
-            this.displayTagResults(response, filteredUsernames, { infoOnly: false });
+            this.displayTagResults(response, filteredUsernames, {
+                infoOnly: false,
+                displayPlayers: false
+            });
             
         }).catch(err => {
             if (lookupEpoch !== this.lookupEpoch) return;
@@ -630,7 +646,7 @@ class UrchinPlugin {
         });
     }
 
-    updatePlayerDisplayName(username, tag) {
+    _applyTaggedDisplayName(username, tag, realName = null) {
         if (!this.api.config.get('modifyDisplayNames.enabled')) return;
         
         const player = this.api.getPlayerByName(username);
@@ -643,8 +659,16 @@ class UrchinPlugin {
         const tagColor = this.getTagColor(tag.type);
         const tagSuffix = ` §8[§${tagColor}${tagIcon}§8]§r`;
         
-        this.taggedDisplayNames.set(player.uuid, { username: player.name, tag });
+        this.taggedDisplayNames.set(player.uuid, {
+            username: player.name,
+            tag,
+            ...(realName ? { realName } : {})
+        });
         this.api.appendDisplayNameSuffix(player.uuid, tagSuffix);
+    }
+
+    updatePlayerDisplayName(username, tag) {
+        this._applyTaggedDisplayName(username, tag);
     }
 
     _clearDisplayNames() {
@@ -881,7 +905,8 @@ class UrchinPlugin {
     /**
      * 查询多个玩家的 Urchin 标签，并兼容插件原有的批量响应结构。
      */
-    async batchCheckUrchinTags(usernames) {
+    async batchCheckUrchinTags(usernames, options = {}) {
+        const onResult = typeof options === 'function' ? options : options?.onResult;
         const apiKey = this.api.config.get('api.apiKey');
         const uniqueUsernames = [...new Set(usernames.filter(Boolean))]; // 避免同一玩家重复消耗请求额度
         const cacheManager = this.getCacheManager();
@@ -900,10 +925,24 @@ class UrchinPlugin {
             throw new Error('API key not configured'); // 全部命中缓存时不要求重复配置 API Key
         }
 
+        const emitResult = async (result) => {
+            if (typeof onResult !== 'function') return;
+            try {
+                await onResult(result);
+            } catch (error) {
+                this.api.debugLog(`Urchin: Failed to process tag result: ${error.message}`);
+            }
+        };
+
+        for (const cachedResult of cachedResults) {
+            await emitResult(cachedResult); // 缓存命中也即时显示，避免等待未缓存玩家
+        }
+
         const lookupResults = [];
         for (let index = 0; index < uncachedUsernames.length; index += URCHIN_MAX_CONCURRENT_REQUESTS) {
             const requestBatch = uncachedUsernames.slice(index, index + URCHIN_MAX_CONCURRENT_REQUESTS); // 分批发送，避免十几个请求同时建连
             const batchResults = await Promise.all(requestBatch.map(async (username) => {
+                let result;
                 try {
                     const path = `/v3/player/tags?player=${encodeURIComponent(username)}`; // v3 接口支持直接传入用户名
                     const response = await this.requestUrchinWithRetry(path, 'GET'); // 临时网络故障自动重试
@@ -911,22 +950,26 @@ class UrchinPlugin {
                     if (response.statusCode === 401) throw new Error('Invalid API Key');
                     if (response.statusCode === 404) {
                         if (cacheManager) cacheManager.setUrchinTags(username, []); // 有效的无标签响应缓存两小时
-                        return [username, []];
-                    }
-                    if (response.statusCode < 200 || response.statusCode >= 300) {
-                        throw new Error(response.body?.error || `Urchin API error (${response.statusCode})`);
-                    }
-                    if (!Array.isArray(response.body?.tags)) throw new Error('Invalid Urchin response: tags array missing'); // 畸形响应不能误报为无标签
+                        result = [username, []];
+                    } else {
+                        if (response.statusCode < 200 || response.statusCode >= 300) {
+                            throw new Error(response.body?.error || `Urchin API error (${response.statusCode})`);
+                        }
+                        if (!Array.isArray(response.body?.tags)) throw new Error('Invalid Urchin response: tags array missing'); // 畸形响应不能误报为无标签
 
-                    const tags = response.body.tags.map(tag => ({
-                        ...tag,
-                        type: tag.tag_type || tag.type // 将 API v3 的 tag_type 转为插件内部字段
-                    }));
-                    if (cacheManager) cacheManager.setUrchinTags(username, tags); // 有效的标签结果缓存两小时
-                    return [username, tags];
+                        const tags = response.body.tags.map(tag => ({
+                            ...tag,
+                            type: tag.tag_type || tag.type // 将 API v3 的 tag_type 转为插件内部字段
+                        }));
+                        if (cacheManager) cacheManager.setUrchinTags(username, tags); // 有效的标签结果缓存两小时
+                        result = [username, tags];
+                    }
                 } catch (error) {
-                    return { username, error }; // 单个玩家失败不丢弃同批其他玩家的结果
+                    result = { username, error }; // 单个玩家失败不丢弃同批其他玩家的结果
                 }
+
+                await emitResult(result); // 请求完成即回调，不必等待本批其他玩家
+                return result;
             }));
             lookupResults.push(...batchResults);
         }
