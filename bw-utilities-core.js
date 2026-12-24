@@ -14,7 +14,7 @@ module.exports = function BedWarsUtilitiesPlugin(api) {
     name: "bwu",
     displayName: "BedWars Utilities",
     prefix: "§6BWU",
-    version: "2.2.1", // 插件发布版本
+    version: "2.3.0", // 插件发布版本
     author: "Grille (silly_brazil)",
     description:
       "A versatile Bedwars plugin offering a variety of useful features to enhance gameplay.",

@@ -21,7 +21,7 @@ module.exports = (api) => {
         name: 'urchin',
         displayName: 'Urchin Blacklist Integration',
         prefix: '§5BL',
-        version: '0.1.4',
+        version: '0.1.5',
         author: 'Hexze',
         minVersion: '0.1.7',
         description: 'Integration with Urchin API for automatic blacklisting and client tags',
