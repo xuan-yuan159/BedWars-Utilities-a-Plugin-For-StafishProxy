@@ -20,13 +20,10 @@
 3. **`denick` 交互优化**  
    点击 `denick` 警告时，会自动将相关信息粘贴到聊天输入栏，方便快速处理。
 
-4. **增加自动更新配置项**  
-   新增自动更新开关，可按需关闭自动更新功能。
-
-5. **AutiCheat功能增加**
+4. **AutiCheat功能增加**
    允许检测玩家手持物品，当检测玩家切换invs，ob or pearl时，发送警报
 
-6. **autofind功能优化**
+5. **autofind功能优化**
    允许设置玩家星数阈值
 
 ## 功能概览
@@ -49,22 +46,26 @@
 
 ### 2. 配置玩家战绩 API
 
-默认使用 `NetherAPI -> Hypixel Official API`：优先查询 NetherAPI，失败或超时后自动切换 Hypixel 官方 API。要启用完整主备链路，应分别配置两套接口的 Key；只配置其中一套时仍可使用对应的单源模式：
+首次安装或没有有效的战绩源设置时，默认顺序为 **Bordic（免 Key）→ Hypixel 官方 API → NetherAPI**。在插件配置的 `API - 玩家战绩` 中可选择单源、双源或三源顺序。升级时会保留已保存的有效顺序。可用下面的命令切换到新的默认顺序。
 
-每个玩家在当前战绩源遇到可重试故障时最多实际请求三次，仍失败后才切换备用源。接口失败不会再触发 15 秒冷却或临时禁用，后续玩家仍会按配置继续查询。
+```text
+/bwu config --set playerStats.providerMode=bordic_then_hypixel_then_nether
+```
+
+Bordic 提供缓存的玩家战绩，数据可能有延迟，连胜也可能缺失。查询每位玩家时，Bordic 最多请求一次。缓存缺少星级或计算 FKDR、WLR 所需的计数，以及遇到限流、失败或超时时，会按顺序查询下一源。Hypixel 和 NetherAPI 遇到可重试故障时各最多尝试三次，缺少相应的 Key 时自动跳过。可用以下指令启用这两个来源。Bordic 接入方式参考 [Mellow](https://github.com/Roxiun/Mellow)。
 
 ```text
 /bwu setnether <NetherAPI Key>
 /bwu sethypixel <Hypixel API Key>
 ```
 
-可在插件配置的 `API - 玩家战绩` 中切换查询顺序或强制使用单一接口。开局 `/who` 与手动 `rerank` 会先显示战绩，再通过带 `origin=true` 的 Aurora 接口异步查询 Ping；查询成功后补到 Tab，失败或没有样本时不显示 Ping 字段：
+开局 `/who` 与手动 `rerank` 会先显示战绩，再通过带 `origin=true` 的 Aurora 接口异步查询 Ping；查询成功后补到 Tab，失败或没有样本时不显示 Ping 字段：
 
 ```text
 /bwu setaurora <Aurora API Key>
 ```
 
-Hypixel 官方 API 的成功战绩缓存 1 小时，NetherAPI 结果继续使用 `performance.cacheTTL`；成功 Ping 按 `performance.pingCacheTTL` 缓存（默认 60 秒），Urchin 标签和有效的无标签响应缓存 10 分钟。手动 `rerank` 会复用这些 TTL 内的成功结果，避免重复批量请求。
+Hypixel 官方 API 的成功战绩缓存 1 小时，Bordic 和 NetherAPI 的成功战绩按 `performance.cacheTTL` 缓存（默认 300 秒）。成功 Ping 固定缓存 2 小时，Urchin 标签和有效的无标签响应缓存 2 小时。手动 `rerank` 会复用这些 TTL 内的成功结果，避免重复批量请求。
 
 修改 API Key 不会清空已有缓存，也不会取消正在进行的查询；缓存过期后的新请求使用最新配置的 Key。
 
@@ -110,10 +111,10 @@ Minecraft 无法让代理可靠检测本地资源包是否启用；若手动关�
   设置仅供 Ping 查询使用的 Aurora API Key。
 
 - `/bwu sethypixel <apikey>`  
-  设置 Hypixel 官方 API Key，用作玩家战绩主源或备用源。
+  设置用于玩家战绩查询的 Hypixel 官方 API Key。
 
 - `/bwu setnether <apikey>`  
-  设置 NetherAPI Key；默认作为玩家战绩首选源，失败或超时后自动使用 Hypixel 官方 API。
+  设置用于玩家战绩查询的 NetherAPI Key。
 
 - `/bwu setthreshold <threshold>`  
   设置自动重排队 FKDR 阈值（需为 `>= 0` 的数字）。
@@ -130,30 +131,15 @@ Minecraft 无法让代理可靠检测本地资源包是否启用；若手动关�
 - `/bwu setinparty <true|false>`  
   手动设置 `inParty` 状态（调试命令）。
 
-- 自动更新说明  
-  自动更新为配置项 `updater.checkOnStartup`，当前版本没有单独的 `/bwu` 开关命令。
-
 ### 查分与对局
 
 - `/bwu stats <nickname>`  
   查询指定玩家战绩。
 
 - `/bwu allstats [color] [sendTo]`  
-  显示当前追踪到的全部玩家战绩。  
+  批量查询并显示当前 Tab 玩家列表的累计战绩。\
   `color` 可选：`red|blue|green|yellow|aqua|white|pink|gray`  
   `sendTo` 可选：`private|team|party`（默认 `private`）
-
-- `/bwu gamestats`  
-  显示当前对局实时统计。
-
-- `/bwu playerstats <player>`  
-  显示当前对局指定玩家实时统计。
-
-- `/bwu gametab [setting] [value]`  
-  配置 Tab 对局统计显示。  
-  `setting` 可选：`on|off|kills|deaths|fk|bb|delay`  
-  当 `setting=delay` 时，`value` 必须在 `5-10`（秒）。  
-  不带参数时显示当前配置。
 
 - `/bwu tabtable <on|off|pack|ready|unready|status>`  
   管理 Proxhy 风格严格 Tab 表格及其本地资源包确认状态。
@@ -217,5 +203,5 @@ Minecraft 无法让代理可靠检测本地资源包是否启用；若手动关�
 
 ## 使用建议
 
-- 先完成 API Key 配置，再使用自动查分功能
+- 只使用 Bordic 时可直接启用自动查分。可按需配置 Hypixel 和 NetherAPI 增加备用来源。
 - 阈值可从较高值开始，按实战体验逐步调整

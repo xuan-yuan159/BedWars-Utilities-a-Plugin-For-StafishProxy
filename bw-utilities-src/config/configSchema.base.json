@@ -1,14 +1,14 @@
 [
   {
     "label": "API - Player Stats",
-    "description": "Configure NetherAPI and the Hypixel Official API as selectable player-stat providers.",
+    "description": "Configure player stats from Bordic (no API key), the Hypixel Official API, and NetherAPI.",
     "defaults": {
       "main": {
         "netherApiKey": "YOUR_NETHER_API_KEY_HERE",
         "hypixelApiKey": "YOUR_HYPIXEL_API_KEY_HERE"
       },
       "playerStats": {
-        "providerMode": "nether_then_hypixel"
+        "providerMode": "bordic_then_hypixel_then_nether"
       },
       "performance": {
         "cacheTTL": 300
@@ -28,30 +28,74 @@
       {
         "key": "playerStats.providerMode",
         "type": "cycle",
-        "description": "Choose the player stats provider order. NetherAPI first falls back to Hypixel on failure or timeout.",
+        "description": "Choose which sources to use and their fallback order. Hypixel and NetherAPI are skipped when their keys are missing.",
         "values": [
           {
-            "text": "NetherAPI -> Hypixel (Recommended)",
-            "value": "nether_then_hypixel"
+            "text": "Bordic -> Hypixel -> NetherAPI (Default)",
+            "value": "bordic_then_hypixel_then_nether"
+          },
+          {
+            "text": "Bordic -> NetherAPI -> Hypixel",
+            "value": "bordic_then_nether_then_hypixel"
+          },
+          {
+            "text": "Hypixel -> Bordic -> NetherAPI",
+            "value": "hypixel_then_bordic_then_nether"
+          },
+          {
+            "text": "Hypixel -> NetherAPI -> Bordic",
+            "value": "hypixel_then_nether_then_bordic"
+          },
+          {
+            "text": "NetherAPI -> Bordic -> Hypixel",
+            "value": "nether_then_bordic_then_hypixel"
+          },
+          {
+            "text": "NetherAPI -> Hypixel -> Bordic",
+            "value": "nether_then_hypixel_then_bordic"
+          },
+          {
+            "text": "Bordic -> Hypixel",
+            "value": "bordic_then_hypixel"
+          },
+          {
+            "text": "Bordic -> NetherAPI",
+            "value": "bordic_then_nether"
+          },
+          {
+            "text": "Hypixel -> Bordic",
+            "value": "hypixel_then_bordic"
           },
           {
             "text": "Hypixel -> NetherAPI",
             "value": "hypixel_then_nether"
           },
           {
-            "text": "NetherAPI only",
-            "value": "nether_only"
+            "text": "NetherAPI -> Bordic",
+            "value": "nether_then_bordic"
+          },
+          {
+            "text": "NetherAPI -> Hypixel",
+            "value": "nether_then_hypixel"
+          },
+          {
+            "text": "Bordic only (no key)",
+            "value": "bordic_only"
           },
           {
             "text": "Hypixel only",
             "value": "hypixel_only"
+          },
+          {
+            "text": "NetherAPI only",
+            "value": "nether_only"
           }
         ]
       },
       {
         "key": "performance.cacheTTL",
         "type": "cycle",
-        "description": "Cache duration for NetherAPI stats. Hypixel Official API results are cached for at least 1 hour.",
+        "description": "Local cache duration for Bordic and NetherAPI stats. Hypixel Official API results are cached for 1 hour.",
         "values": [
           {
             "text": "60s",
@@ -91,9 +135,6 @@
     "defaults": {
       "main": {
         "auroraApiKey": "YOUR_AURORA_API_KEY_HERE"
-      },
-      "performance": {
-        "pingCacheTTL": 60
       }
     },
     "settings": [
@@ -101,29 +142,6 @@
         "key": "main.auroraApiKey",
         "type": "text",
         "description": "Aurora API key for showing ping only. Use: /bwu setaurora <key>"
-      },
-      {
-        "key": "performance.pingCacheTTL",
-        "type": "cycle",
-        "description": "Cache duration for ping. Recommended: 60s.",
-        "values": [
-          {
-            "text": "30s",
-            "value": 30
-          },
-          {
-            "text": "60s (Recommended)",
-            "value": 60
-          },
-          {
-            "text": "90s",
-            "value": 90
-          },
-          {
-            "text": "120s",
-            "value": 120
-          }
-        ]
       }
     ]
   },
@@ -1774,276 +1792,6 @@
           {
             "text": "Both",
             "value": "both"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "label": "In-Game Tracker",
-    "description": "Track real-time events during BedWars matches (beds, kills, deaths, final kills).",
-    "defaults": {
-      "inGameTracker": {
-        "enabled": true,
-        "showNotifications": true,
-        "notifyKills": true,
-        "notifyDeaths": true,
-        "notifyFinalKills": true,
-        "notifyBedBreaks": true,
-        "saveGameLogs": true
-      }
-    },
-    "settings": [
-      {
-        "key": "inGameTracker.enabled",
-        "type": "cycle",
-        "description": "Enable real-time tracking of in-game events.",
-        "values": [
-          {
-            "text": "Tracking: OFF",
-            "value": false
-          },
-          {
-            "text": "Tracking: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.showNotifications",
-        "type": "cycle",
-        "description": "Show chat notifications when tracked events occur.",
-        "values": [
-          {
-            "text": "Notifications: OFF",
-            "value": false
-          },
-          {
-            "text": "Notifications: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.notifyKills",
-        "type": "cycle",
-        "description": "Show notification when a player gets a kill.",
-        "values": [
-          {
-            "text": "Notify Kills: OFF",
-            "value": false
-          },
-          {
-            "text": "Notify Kills: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.notifyDeaths",
-        "type": "cycle",
-        "description": "Show notification when a player dies.",
-        "values": [
-          {
-            "text": "Notify Deaths: OFF",
-            "value": false
-          },
-          {
-            "text": "Notify Deaths: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.notifyFinalKills",
-        "type": "cycle",
-        "description": "Show notification when a player gets a final kill.",
-        "values": [
-          {
-            "text": "Notify Final Kills: OFF",
-            "value": false
-          },
-          {
-            "text": "Notify Final Kills: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.notifyBedBreaks",
-        "type": "cycle",
-        "description": "Show notification when a player breaks a bed.",
-        "values": [
-          {
-            "text": "Notify Bed Breaks: OFF",
-            "value": false
-          },
-          {
-            "text": "Notify Bed Breaks: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.saveGameLogs",
-        "type": "cycle",
-        "description": "Save game messages to log files for debugging/review.",
-        "values": [
-          {
-            "text": "Save Logs: OFF",
-            "value": false
-          },
-          {
-            "text": "Save Logs: ON",
-            "value": true
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "label": "In-Game Tracker - Tab Display",
-    "description": "Show real-time game stats in tab list. Alternates between regular stats and game stats.",
-    "defaults": {
-      "inGameTracker": {
-        "showInTab": false,
-        "tabDelay": 5,
-        "tabShowKills": true,
-        "tabShowDeaths": true,
-        "tabShowFinalKills": true,
-        "tabShowBedBreaks": true
-      }
-    },
-    "settings": [
-      {
-        "key": "inGameTracker.showInTab",
-        "type": "cycle",
-        "description": "Show real-time game stats in tab. Alternates with regular stats.",
-        "values": [
-          {
-            "text": "Show In Tab: OFF",
-            "value": false
-          },
-          {
-            "text": "Show In Tab: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.tabDelay",
-        "type": "cycle",
-        "description": "Delay between alternating regular stats and game stats in tab.",
-        "values": [
-          {
-            "text": "Delay: 5 seconds",
-            "value": 5
-          },
-          {
-            "text": "Delay: 6 seconds",
-            "value": 6
-          },
-          {
-            "text": "Delay: 7 seconds",
-            "value": 7
-          },
-          {
-            "text": "Delay: 8 seconds",
-            "value": 8
-          },
-          {
-            "text": "Delay: 9 seconds",
-            "value": 9
-          },
-          {
-            "text": "Delay: 10 seconds",
-            "value": 10
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.tabShowKills",
-        "type": "cycle",
-        "description": "Show kills in tab game stats.",
-        "values": [
-          {
-            "text": "Show Kills: OFF",
-            "value": false
-          },
-          {
-            "text": "Show Kills: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.tabShowDeaths",
-        "type": "cycle",
-        "description": "Show deaths in tab game stats.",
-        "values": [
-          {
-            "text": "Show Deaths: OFF",
-            "value": false
-          },
-          {
-            "text": "Show Deaths: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.tabShowFinalKills",
-        "type": "cycle",
-        "description": "Show final kills in tab game stats.",
-        "values": [
-          {
-            "text": "Show Final Kills: OFF",
-            "value": false
-          },
-          {
-            "text": "Show Final Kills: ON",
-            "value": true
-          }
-        ]
-      },
-      {
-        "key": "inGameTracker.tabShowBedBreaks",
-        "type": "cycle",
-        "description": "Show bed breaks in tab game stats.",
-        "values": [
-          {
-            "text": "Show Bed Breaks: OFF",
-            "value": false
-          },
-          {
-            "text": "Show Bed Breaks: ON",
-            "value": true
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "label": "Updater",
-    "description": "Configure automatic update check behavior on startup.",
-    "defaults": {
-      "updater": {
-        "checkOnStartup": false
-      }
-    },
-    "settings": [
-      {
-        "key": "updater.checkOnStartup",
-        "type": "cycle",
-        "description": "Check for updates automatically when the plugin starts.",
-        "values": [
-          {
-            "text": "Auto Update Check: OFF",
-            "value": false
-          },
-          {
-            "text": "Auto Update Check: ON",
-            "value": true
           }
         ]
       }

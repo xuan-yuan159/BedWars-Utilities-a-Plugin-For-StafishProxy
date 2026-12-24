@@ -4,6 +4,17 @@
 const https = require('https');
 
 const URCHIN_API_HOSTNAME = 'api.urchin.gg'; // 当前 Urchin API 的域名
+const URCHIN_REQUEST_TIMEOUT_MS = 30000; // 慢速网络最多等待三十秒
+const URCHIN_MAX_CONCURRENT_REQUESTS = 3; // 限制开局并发，避免同时连接触发拥塞
+const URCHIN_MAX_RETRIES = 2; // 临时网络错误最多额外重试两次
+const URCHIN_RETRY_DELAY_MS = 1000; // 重试前的基础等待时间
+const URCHIN_CHAT_MAX_LENGTH = 100;
+const URCHIN_AUTO_SEND_INTERVAL_MS = 1100;
+const URCHIN_HTTPS_AGENT = new https.Agent({
+    keepAlive: true,
+    maxSockets: URCHIN_MAX_CONCURRENT_REQUESTS,
+    family: 4 // 固定 IPv4 并复用连接，避开不稳定的 IPv6 路由
+});
 
 module.exports = (api) => {
     api.metadata({
@@ -15,7 +26,8 @@ module.exports = (api) => {
         minVersion: '0.1.7',
         description: 'Integration with Urchin API for automatic blacklisting and client tags',
         dependencies: [
-            { name: 'denicker', minVersion: '1.1.0' }
+            { name: 'denicker', minVersion: '1.1.0' },
+            { name: 'bwu', minVersion: '2.2.1' } // 允许读取 BWU 共用的 Urchin 标签缓存
         ]
     });
 
@@ -55,7 +67,10 @@ module.exports = (api) => {
                     type: 'toggle',
                     key: 'alerts.enabled',
                     text: ['OFF', 'ON'],
-                    description: 'Enable or disable all chat alerts.'
+                    description: 'Enable or disable all chat alerts.',
+                    onChange: (enabled) => {
+                        if (!enabled) urchin.invalidatePendingLookups();
+                    }
                 },
                 {
                     type: 'soundToggle',
@@ -67,7 +82,10 @@ module.exports = (api) => {
                     type: 'toggle',
                     key: 'alerts.autoSendTagMessage',
                     text: ['OFF', 'ON'],
-                    description: 'Automatically send found tag details to chat after lookup.'
+                    description: 'Automatically send found tag details to chat after lookup.',
+                    onChange: (enabled) => {
+                        if (!enabled) urchin.clearAutoSendQueue();
+                    }
                 },
                 {
                     type: 'cycle',
@@ -169,6 +187,9 @@ class UrchinPlugin {
         this.PLUGIN_PREFIX = this.api.getPrefix();
         this.taggedDisplayNames = new Map();
         this.nextAutoSendAt = 0;
+        this.autoSendQueue = [];
+        this.autoSendTimer = null;
+        this.lookupEpoch = 0;
         this.inParty = null;
         
         this.VALID_TAG_TYPES = [
@@ -180,31 +201,48 @@ class UrchinPlugin {
     registerHandlers() {
         this.api.on('chat', this.onChat.bind(this));
         this.api.on('respawn', this.onRespawn.bind(this));
+        this.api.on('player_leave', this.onPlayerLeave.bind(this));
         this.api.on('plugin_restored', this.onPluginRestored.bind(this));
     }
 
     onRespawn(event) {
+        this.invalidatePendingLookups();
         this.taggedDisplayNames.clear();
-        this.nextAutoSendAt = 0;
         this.api.clearAllDisplayNames();
+    }
+
+    onPlayerLeave(event) {
+        if (event?.player?.isCurrentPlayer !== true) return;
+        this.invalidatePendingLookups();
+        this.taggedDisplayNames.clear();
+        this.inParty = null;
     }
 
     onPluginRestored(event) {
         if (event.pluginName === 'urchin') {
+            this.invalidatePendingLookups();
             this.taggedDisplayNames.clear();
-            this.nextAutoSendAt = 0;
             this.inParty = null;
         }
     }
 
+    invalidatePendingLookups() {
+        this.lookupEpoch += 1;
+        this.clearAutoSendQueue();
+    }
+
+    /**
+     * 处理聊天消息，并在 /who 返回玩家列表后启动自动标签查询。
+     */
     onChat(event) {
-        const cleanText = this.stripColorCodes(event.message);
+        const cleanText = this.stripColorCodes(this.extractTextFromJson(event.message)).trim(); // 兼容聊天组件 JSON 并去掉 /who 回包两侧空格
         this.updatePartyStatus(cleanText);
 
         if (!this.api.config.get('alerts.enabled')) return;
-        if (event.position === 2) return;
+        if (event.position === 2 && !cleanText.startsWith('ONLINE:')) return; // /who 返回可能位于聊天位置 2，不能提前丢弃
         
         if (cleanText.startsWith('ONLINE:')) {
+            const lookupEpoch = this.lookupEpoch;
             const usernames = cleanText
                 .replace('ONLINE:', '')
                 .split(',')
@@ -227,6 +265,7 @@ class UrchinPlugin {
                 
                 if (resolvedNicks.length > 0) {
                     this.batchCheckUrchinTags(resolvedNicks).then(response => {
+                        if (lookupEpoch !== this.lookupEpoch) return;
                         for (const realName in response.players) {
                             const tags = response.players[realName];
                             const nickName = nickMappings.get(realName);
@@ -255,6 +294,7 @@ class UrchinPlugin {
                             }
                         }
                     }).catch(err => {
+                        if (lookupEpoch !== this.lookupEpoch) return;
                         this.api.debugLog(`Urchin: Error checking resolved nicks: ${err.message}`);
                     });
                 }
@@ -280,9 +320,12 @@ class UrchinPlugin {
     }
 
     checkUsernamesOnly(usernames) {
+        const lookupEpoch = this.lookupEpoch;
         this.batchCheckUrchinTags(usernames).then(response => {
+            if (lookupEpoch !== this.lookupEpoch) return;
             this.displayTagResults(response, usernames, { infoOnly: true });
         }).catch(err => {
+            if (lookupEpoch !== this.lookupEpoch) return;
             if (err.message === "Invalid API Key") {
                 this.sendErrorMessage('Invalid API key detected. Plugin has been disabled.');
                 this.api.config.set('alerts.enabled', false);
@@ -374,12 +417,17 @@ class UrchinPlugin {
         this.queueTagMessagesForAutoSend(tagMessagesForAutoSend, false);
     }
 
+    /**
+     * 显示批量标签结果，并明确反馈有标签或没有标签。
+     */
     displayTagResults(response, usernames, options = {}) {
         const { infoOnly = false } = options;
         let hasAnyTags = false;
+        const players = response?.players || {}; // 防止异常响应导致结果反馈中断
+        const errors = response?.errors || []; // 单个玩家查询失败时仍显示其他成功结果
         
-        for (const username in response.players) {
-            const tags = response.players[username];
+        for (const username in players) {
+            const tags = players[username];
             
             if (tags && tags.length > 0) {
                 hasAnyTags = true;
@@ -397,7 +445,13 @@ class UrchinPlugin {
         }
 
         const action = infoOnly ? 'Checked' : 'Found';
-        this.sendInfoMessage(`${action} ${usernames.length} player${usernames.length === 1 ? '' : 's'} - ${hasAnyTags ? 'Found tags!' : 'No tags found'}`);
+        const result = hasAnyTags ? 'Found tags!' : Object.keys(players).length > 0 ? 'No tags found' : 'No lookups completed';
+        if (errors.length > 0) {
+            this.sendInfoMessage(`${action} ${Object.keys(players).length}/${usernames.length} players - ${result}; ${errors.length} lookup${errors.length === 1 ? '' : 's'} failed`); // 区分无标签与查询失败
+            this.sendErrorMessage(`Urchin lookup failed for ${errors.length} player${errors.length === 1 ? '' : 's'}: ${errors[0].message}`); // 给出失败原因
+            return;
+        }
+        this.sendInfoMessage(`${action} ${usernames.length} player${usernames.length === 1 ? '' : 's'} - ${result}`);
     }
 
     handleSetKeyCommand(apiKey) {
@@ -549,16 +603,24 @@ class UrchinPlugin {
         };
     }
 
+    /**
+     * 过滤忽略名单，查询玩家标签并反馈查询状态与最终结果。
+     */
     processUsernames(usernames, skipIgnore = false) {
+        const lookupEpoch = this.lookupEpoch;
         const ignoredUsers = this.getIgnoredUsers();
         const filteredUsernames = skipIgnore ? usernames : usernames.filter(username => !ignoredUsers.includes(username));
         
         if (filteredUsernames.length === 0) return;
+
+        this.sendInfoMessage(`Checking Urchin tags for ${filteredUsernames.length} player${filteredUsernames.length === 1 ? '' : 's'}...`); // 开始查询时立即反馈
         
         this.batchCheckUrchinTags(filteredUsernames).then(response => {
+            if (lookupEpoch !== this.lookupEpoch) return;
             this.displayTagResults(response, filteredUsernames, { infoOnly: false });
             
         }).catch(err => {
+            if (lookupEpoch !== this.lookupEpoch) return;
             if (err.message === "Invalid API Key") {
                 this.sendErrorMessage('Invalid API key detected. Plugin has been disabled.');
                 this.api.config.set('alerts.enabled', false);
@@ -652,31 +714,71 @@ class UrchinPlugin {
         return Math.max(2500, configuredDelay) + 1500;
     }
 
-    queueTagMessageForAutoSend(message) {
-        if (!this.isAutoSendTagMessageEnabled()) return;
+    formatAutoSendMessage(message) {
+        const cleanedMessage = this.stripColorCodes(String(message ?? ''))
+            .replace(/[\u0000-\u001f\u007f-\u009f\u00a7]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        // Minecraft 1.8 chat packets accept at most 100 UTF-16 code units.
+        return cleanedMessage.slice(0, URCHIN_CHAT_MAX_LENGTH)
+            .replace(/[\ud800-\udbff]$/, '')
+            .trimEnd();
+    }
 
-        const cleanedMessage = this.stripColorCodes(message).trim();
+    clearAutoSendQueue() {
+        if (this.autoSendTimer !== null) clearTimeout(this.autoSendTimer);
+        this.autoSendTimer = null;
+        this.autoSendQueue.length = 0;
+        this.nextAutoSendAt = 0;
+    }
+
+    queueTagMessageForAutoSend(message, infoOnly = false) {
+        if (!this.api.config.get('alerts.enabled') || !this.shouldAutoSendTagMessages(infoOnly)) return;
+        const cleanedMessage = this.formatAutoSendMessage(message);
         if (!cleanedMessage) return;
 
-        const now = Date.now();
-        const scheduledAt = Math.max(now + this.getTagAutoSendDelay(), this.nextAutoSendAt);
-        const waitMs = Math.max(0, scheduledAt - now);
+        this.autoSendQueue.push({
+            message: cleanedMessage,
+            infoOnly,
+            readyAt: Date.now() + this.getTagAutoSendDelay()
+        });
+        this.scheduleNextAutoSend();
+    }
 
-        this.nextAutoSendAt = scheduledAt + 450;
-        setTimeout(() => {
-            try {
-                this.api.sendChatToServer(cleanedMessage);
-            } catch (error) {
-                this.api.debugLog(`Urchin: Failed to auto-send tag message: ${error.message}`);
+    scheduleNextAutoSend() {
+        if (this.autoSendTimer !== null || this.autoSendQueue.length === 0) return;
+        const lookupEpoch = this.lookupEpoch;
+        const scheduledAt = Math.max(this.autoSendQueue[0].readyAt, this.nextAutoSendAt);
+        this.autoSendTimer = setTimeout(() => {
+            if (lookupEpoch !== this.lookupEpoch) return;
+            this.autoSendTimer = null;
+            if (
+                !this.api.config.get('alerts.enabled') ||
+                !this.isAutoSendTagMessageEnabled() ||
+                (typeof this.api.getCurrentPlayer === 'function' && !this.api.getCurrentPlayer())
+            ) {
+                this.clearAutoSendQueue();
+                return;
             }
-        }, waitMs);
+            const pending = this.autoSendQueue.shift();
+            if (this.shouldAutoSendTagMessages(pending.infoOnly)) {
+                try {
+                    this.api.sendChatToServer(pending.message);
+                } catch (error) {
+                    this.api.debugLog(`Urchin: Failed to auto-send tag message: ${error.message}`);
+                }
+                // Schedule from the actual send time so a delayed event loop cannot flush a burst.
+                this.nextAutoSendAt = Date.now() + URCHIN_AUTO_SEND_INTERVAL_MS;
+            }
+            this.scheduleNextAutoSend();
+        }, Math.max(0, scheduledAt - Date.now()));
     }
 
     queueTagMessagesForAutoSend(messages, infoOnly = false) {
         if (!this.shouldAutoSendTagMessages(infoOnly)) return;
         if (!Array.isArray(messages) || messages.length === 0) return;
         for (const message of messages) {
-            this.queueTagMessageForAutoSend(message);
+            this.queueTagMessageForAutoSend(message, infoOnly);
         }
     }
 
@@ -765,43 +867,99 @@ class UrchinPlugin {
     }
 
     /**
+     * 获取 BWU 共用的缓存管理器；未加载 BWU 时保持原有直连查询行为。
+     */
+    getCacheManager() {
+        try {
+            return this.api.getPluginInstance('bwu')?.cacheManager || null;
+        } catch (error) {
+            this.api.debugLog(`Urchin: CacheManager unavailable: ${error.message}`);
+            return null;
+        }
+    }
+
+    /**
      * 查询多个玩家的 Urchin 标签，并兼容插件原有的批量响应结构。
      */
     async batchCheckUrchinTags(usernames) {
         const apiKey = this.api.config.get('api.apiKey');
-        if (!apiKey || apiKey.trim() === '') {
-            throw new Error('API key not configured');
+        const uniqueUsernames = [...new Set(usernames.filter(Boolean))]; // 避免同一玩家重复消耗请求额度
+        const cacheManager = this.getCacheManager();
+        const cachedResults = [];
+        const uncachedUsernames = [];
+
+        for (const username of uniqueUsernames) {
+            const cachedTags = cacheManager ? cacheManager.getUrchinTags(username) : null;
+            if (cachedTags !== null) {
+                cachedResults.push([username, cachedTags]); // 空数组也是有效缓存结果
+            } else {
+                uncachedUsernames.push(username);
+            }
+        }
+        if (uncachedUsernames.length > 0 && (!apiKey || apiKey.trim() === '')) {
+            throw new Error('API key not configured'); // 全部命中缓存时不要求重复配置 API Key
         }
 
-        const uniqueUsernames = [...new Set(usernames.filter(Boolean))]; // 避免同一玩家重复消耗请求额度
-        const results = await Promise.all(uniqueUsernames.map(async (username) => {
-            const path = `/v3/player/tags?player=${encodeURIComponent(username)}`; // v3 接口支持直接传入用户名
-            const response = await this.requestUrchin(path, 'GET'); // API key 通过 X-API-Key 请求头发送
+        const lookupResults = [];
+        for (let index = 0; index < uncachedUsernames.length; index += URCHIN_MAX_CONCURRENT_REQUESTS) {
+            const requestBatch = uncachedUsernames.slice(index, index + URCHIN_MAX_CONCURRENT_REQUESTS); // 分批发送，避免十几个请求同时建连
+            const batchResults = await Promise.all(requestBatch.map(async (username) => {
+                try {
+                    const path = `/v3/player/tags?player=${encodeURIComponent(username)}`; // v3 接口支持直接传入用户名
+                    const response = await this.requestUrchinWithRetry(path, 'GET'); // 临时网络故障自动重试
 
-            if (response.statusCode === 401) {
-                throw new Error('Invalid API Key');
+                    if (response.statusCode === 401) throw new Error('Invalid API Key');
+                    if (response.statusCode === 404) {
+                        if (cacheManager) cacheManager.setUrchinTags(username, []); // 有效的无标签响应缓存两小时
+                        return [username, []];
+                    }
+                    if (response.statusCode < 200 || response.statusCode >= 300) {
+                        throw new Error(response.body?.error || `Urchin API error (${response.statusCode})`);
+                    }
+                    if (!Array.isArray(response.body?.tags)) throw new Error('Invalid Urchin response: tags array missing'); // 畸形响应不能误报为无标签
+
+                    const tags = response.body.tags.map(tag => ({
+                        ...tag,
+                        type: tag.tag_type || tag.type // 将 API v3 的 tag_type 转为插件内部字段
+                    }));
+                    if (cacheManager) cacheManager.setUrchinTags(username, tags); // 有效的标签结果缓存两小时
+                    return [username, tags];
+                } catch (error) {
+                    return { username, error }; // 单个玩家失败不丢弃同批其他玩家的结果
+                }
+            }));
+            lookupResults.push(...batchResults);
+        }
+
+        const invalidKey = lookupResults.find(result => !Array.isArray(result) && result.error.message === 'Invalid API Key');
+        if (invalidKey) throw invalidKey.error; // 无效 Key 仍按原逻辑提示并禁用自动查询
+        const results = lookupResults.filter(Array.isArray);
+        const errors = lookupResults.filter(result => !Array.isArray(result)).map(({ username, error }) => ({ username, message: error.message }));
+        return { players: Object.fromEntries([...cachedResults, ...results]), errors }; // 合并缓存、成功请求与失败明细
+    }
+
+    /**
+     * 请求 Urchin 并仅对临时网络错误、限流和服务端错误进行有限重试。
+     */
+    async requestUrchinWithRetry(path, method = 'GET', body = null) {
+        let lastError = null;
+
+        for (let attempt = 0; attempt <= URCHIN_MAX_RETRIES; attempt++) {
+            try {
+                const response = await this.requestUrchin(path, method, body);
+                const retryableStatus = response.statusCode === 429 || response.statusCode >= 500;
+                if (!retryableStatus || attempt === URCHIN_MAX_RETRIES) return response;
+                lastError = new Error(response.body?.error || `Urchin API error (${response.statusCode})`);
+            } catch (error) {
+                lastError = error;
+                const retryableError = /timed out|request failed|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT|socket/i.test(error.message);
+                if (!retryableError || attempt === URCHIN_MAX_RETRIES) throw error;
             }
 
-            if (response.statusCode === 404) {
-                return [username, []];
-            }
+            await new Promise(resolve => setTimeout(resolve, URCHIN_RETRY_DELAY_MS * (attempt + 1))); // 逐次增加等待，给网络恢复时间
+        }
 
-            if (response.statusCode < 200 || response.statusCode >= 300) {
-                const errorMessage = response.body?.error || `Urchin API error (${response.statusCode})`;
-                throw new Error(errorMessage);
-            }
-
-            const tags = Array.isArray(response.body?.tags)
-                ? response.body.tags.map(tag => ({
-                    ...tag,
-                    type: tag.tag_type || tag.type // 将 API v3 的 tag_type 转为插件内部字段
-                }))
-                : [];
-
-            return [username, tags];
-        }));
-
-        return { players: Object.fromEntries(results) }; // 保持现有显示和告警逻辑无需改动
+        throw lastError || new Error('Urchin request failed');
     }
 
     /**
@@ -825,15 +983,19 @@ class UrchinPlugin {
                 hostname: URCHIN_API_HOSTNAME, // 使用当前 Urchin API 域名
                 path: path,
                 method: method,
-                headers: headers
+                headers: headers,
+                agent: URCHIN_HTTPS_AGENT, // 复用受控数量的 IPv4 HTTPS 连接
+                family: 4 // 强制使用 IPv4，避免 IPv6 路由导致请求超时
             };
 
+            let requestTimer = null;
             const req = https.request(options, (res) => {
                 let data = '';
                 res.on('data', (chunk) => {
                     data += chunk;
                 });
                 res.on('end', () => {
+                    clearTimeout(requestTimer); // 收到完整响应后停止总超时计时器
                     let responseBody = null;
                     try {
                         responseBody = data ? JSON.parse(data) : null;
@@ -851,8 +1013,11 @@ class UrchinPlugin {
             });
 
             req.on('error', (error) => {
+                clearTimeout(requestTimer); // 请求失败后停止总超时计时器
                 reject(new Error(`Urchin API request failed: ${error.message}`));
             });
+            requestTimer = setTimeout(() => req.destroy(new Error('Urchin API request timed out')), URCHIN_REQUEST_TIMEOUT_MS); // 覆盖 DNS 或连接阶段的悬挂
+            req.setTimeout(URCHIN_REQUEST_TIMEOUT_MS, () => req.destroy(new Error('Urchin API request timed out'))); // 防止连接建立后长时间无响应
 
             if (jsonBody !== null) {
                 req.write(jsonBody); // 发送 JSON 请求体
@@ -975,7 +1140,7 @@ class UrchinPlugin {
     }
 
     stripColorCodes(text) {
-        return text.replace(/§[0-9a-fk-or]/g, '');
+        return text.replace(/§[0-9a-fk-or]/gi, '');
     }
 
     extractUsername(text) {

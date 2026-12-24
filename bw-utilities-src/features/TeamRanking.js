@@ -1,3 +1,9 @@
+const {
+  MAX_SERVER_CHAT_LENGTH,
+  cleanServerChat,
+  sendServerChat,
+} = require("../utils/ServerChat");
+
 const TEAM_MAP = {
   R: { name: "Red", color: "§c" },
   B: { name: "Blue", color: "§9" },
@@ -98,7 +104,7 @@ class TeamRanking {
   /**
    * 按当前发送频道发送一条仍属于当前查询代次的消息。
    */
-  _sendMessage(message, runContext = null) {
+  async _sendMessage(message, runContext = null) {
     if (!message || !this._isRunActive(runContext)) {
       return false;
     }
@@ -111,15 +117,20 @@ class TeamRanking {
     } else {
       this.api.debugLog(`[BWU] Team Ranking sendType: ${sendType}, inParty: ${this.bwu.inParty}`);
     }
-    const cleanMessage = message.replaceAll(/§[0-9a-fk-or]/g, "");
     if (sendType === "private") {
       this.api.chat(message);
-    } else if (sendType === "party") {
-      this.api.sendChatToServer(`/pc ${cleanMessage}`);
-    } else {
-      this.api.sendChatToServer(`/ac ${cleanMessage}`);
+      return true;
     }
-    return true;
+    return sendServerChat(
+      this.api,
+      sendType === "party" ? "/pc" : "/ac",
+      message,
+      {
+        isActive: () =>
+          this._isRunActive(runContext) &&
+          (sendType !== "party" || this.bwu.inParty === true),
+      }
+    );
   }
 
   getTeamLetter(rawPrefix) {
@@ -333,7 +344,7 @@ class TeamRanking {
         const { playerName, realName, knownUuid } = queuedPlayer;
         let stats = null;
         try {
-          stats = await this.apiService.getPlayerStats(realName, knownUuid); // 只有真实主备查询完成后才生成排行，取消由新局、结算或 rerank 代次负责
+          stats = await this.apiService.getPlayerStats(realName, knownUuid); // 等待配置的战绩源查询完成，切换对局或 rerank 时取消
         } catch (error) {
           console.error(
             `[BWU] Unexpected player stats failure for ${playerName}: ${error?.stack ?? error}`
@@ -565,7 +576,7 @@ class TeamRanking {
 
     if (useSeparateMessages) {
       for (const part of rankingParts) {
-        if (!this._sendMessage(part, runContext)) {
+        if (!(await this._sendMessage(part, runContext))) {
           return false;
         }
         if (!(await this._waitForRun(350, runContext))) {
@@ -574,7 +585,7 @@ class TeamRanking {
       }
     } else {
       const targetMessage = rankingParts.shift();
-      if (!this._sendMessage(targetMessage, runContext)) {
+      if (!(await this._sendMessage(targetMessage, runContext))) {
         return false;
       }
       if (rankingParts.length > 0) {
@@ -592,13 +603,16 @@ class TeamRanking {
   async sendRankingMessages(rankingParts, runContext = null) {
     const messagesToSend = [];
     let currentMessage = "";
-    const CHAT_LIMIT = 240;
+    const CHAT_LIMIT =
+      this.api.config.get("teamRanking.sendType") === "private"
+        ? 240
+        : MAX_SERVER_CHAT_LENGTH - "/pc ".length;
     const SEPARATOR = " §6//§f ";
     for (const part of rankingParts) {
       if (currentMessage === "") {
         currentMessage = part;
       } else if (
-        currentMessage.length + SEPARATOR.length + part.length > CHAT_LIMIT
+        cleanServerChat(currentMessage + SEPARATOR + part).length > CHAT_LIMIT
       ) {
         messagesToSend.push(currentMessage);
         currentMessage = part;
@@ -613,7 +627,7 @@ class TeamRanking {
       if (!(await this._waitForRun(350, runContext))) {
         return false;
       }
-      if (!this._sendMessage(msg, runContext)) {
+      if (!(await this._sendMessage(msg, runContext))) {
         return false;
       }
     }
@@ -703,7 +717,7 @@ class TeamRanking {
       
       // Send header
       const header = `${teamInfo.color}${teamInfo.name} ${ranking > 0 ? `§7(#${ranking})` : ''}§7:`;
-      if (!this._sendMessage(header, runContext)) {
+      if (!(await this._sendMessage(header, runContext))) {
         return false;
       }
       if (!(await this._waitForRun(MESSAGE_DELAY, runContext))) {
@@ -749,7 +763,7 @@ class TeamRanking {
           { includePrefix: false }
         );
         
-        if (!this._sendMessage(`  ${message}`, runContext)) {
+        if (!(await this._sendMessage(`  ${message}`, runContext))) {
           return false;
         }
         if (!(await this._waitForRun(MESSAGE_DELAY, runContext))) {

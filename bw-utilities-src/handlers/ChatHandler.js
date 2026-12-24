@@ -1,3 +1,5 @@
+const { sendServerChat } = require("../utils/ServerChat");
+
 class ChatHandler {
   constructor(api, apiService, statsFormatter, tabManager, bwuInstance) {
     this.api = api;
@@ -12,6 +14,15 @@ class ChatHandler {
       return this.api.t(key, params, fallback ?? key);
     }
     return fallback ?? key;
+  }
+
+  _createRequestContext(requireAutoStatsMode = false) {
+    const requestEpoch = this.apiService.requestEpoch;
+    return {
+      isActive: () =>
+        this.apiService.requestEpoch === requestEpoch &&
+        (!requireAutoStatsMode || this.bwuInstance.autoStatsMode),
+    };
   }
 
   /**
@@ -63,7 +74,10 @@ class ChatHandler {
     const messageContent = match[2];
 
     if (autoStatsMode && !checkedPlayers.has(senderName.toLowerCase())) {
-      const stats = await this.displayStatsForPlayer(senderName);
+      const requestContext = this._createRequestContext(true);
+      checkedPlayers.add(senderName.toLowerCase());
+      const stats = await this.displayStatsForPlayer(senderName, requestContext);
+      if (!requestContext.isActive()) return;
 
       if (
         stats &&
@@ -72,10 +86,9 @@ class ChatHandler {
         this.api.config.get("autoStats.checkTags")
       ) {
         // 仅在成功获取真实战绩后继续查询 Urchin 标签
-        await this.displayAutoTagsForPlayer(senderName, stats); // 使用已确认的 UUID 查询标签，避免 Nick 名称造成重复请求
+        await this.displayAutoTagsForPlayer(senderName, stats, requestContext); // 使用已确认的 UUID 查询标签，避免 Nick 名称造成重复请求
+        if (!requestContext.isActive()) return;
       }
-
-      checkedPlayers.add(senderName.toLowerCase());
 
       const autoRequeueConfig = this.api.config.get("autoRequeue");
 
@@ -119,13 +132,17 @@ class ChatHandler {
    * 按自动战绩的发送配置将消息投递到组队频道或本地聊天栏。
    * @param {string} message 要发送的消息
    */
-  _sendAutoStatsMessage(message) {
+  async _sendAutoStatsMessage(message, requestContext) {
+    if (!requestContext.isActive()) return;
     const sendType = this.api.config.get("autoStats.sendType") || "private";
 
     if (sendType === "party" && this.bwuInstance.inParty === true) {
       this.api.debugLog(`[BWU] Automatic result sending to party chat`);
       const cleanMessage = message.replaceAll(/§[0-9a-fk-or]/g, ""); // 组队聊天不发送 Minecraft 颜色代码
-      this.api.sendChatToServer(`/pc ${cleanMessage}`);
+      await sendServerChat(this.api, "/pc", cleanMessage, {
+        isActive: () =>
+          requestContext.isActive() && this.bwuInstance.inParty === true,
+      });
     } else if (sendType === "party") {
       this.api.debugLog(
         `[BWU] Auto Stats sendType: party -> private (not in party)`
@@ -140,9 +157,15 @@ class ChatHandler {
    * 查询并输出玩家的 Urchin 标签；没有标签或查询失败时不显示消息。
    * @param {string} playerName 玩家名称
    */
-  async displayAutoTagsForPlayer(playerName, stats = null) {
+  async displayAutoTagsForPlayer(
+    playerName,
+    stats = null,
+    requestContext = this._createRequestContext()
+  ) {
+    if (!requestContext.isActive()) return;
     const tagLookup = stats?.uuid || stats?.playerName || playerName;
     const tags = await this.apiService.getPlayerTags(tagLookup); // Urchin 支持 UUID 查询，缓存按同一真实身份复用
+    if (!requestContext.isActive()) return;
     if (!Array.isArray(tags) || tags.length === 0) {
       return;
     }
@@ -159,7 +182,7 @@ class ChatHandler {
       `⚠ ${playerName} has tags: ${reasons}`
     );
 
-    this._sendAutoStatsMessage(message); // 标签结果与战绩使用完全相同的投递渠道
+    await this._sendAutoStatsMessage(message, requestContext); // 标签结果与战绩使用完全相同的投递渠道
   }
 
   /**
@@ -167,8 +190,13 @@ class ChatHandler {
    * @param {string} playerName 玩家名称
    * @returns {Promise<object | null>} 查询结果；临时失败时返回 unavailable 状态
    */
-  async displayStatsForPlayer(playerName) {
+  async displayStatsForPlayer(
+    playerName,
+    requestContext = this._createRequestContext()
+  ) {
+    if (!requestContext.isActive()) return null;
     const stats = await this.apiService.getPlayerStats(playerName);
+    if (!requestContext.isActive()) return null;
 
     if (!stats) {
       const sendType = this.api.config.get("autoStats.sendType") || "private";
@@ -180,7 +208,7 @@ class ChatHandler {
         null,
         { includePrefix }
       );
-      this._sendAutoStatsMessage(message);
+      await this._sendAutoStatsMessage(message, requestContext);
       return null;
     }
 
@@ -192,8 +220,10 @@ class ChatHandler {
       !stats.unavailable
     ) {
       const uuid = stats.uuid || await this.apiService.getUuid(playerName); // 复用战绩响应确认的 UUID，避免再发 Mojang 请求
+      if (!requestContext.isActive()) return null;
       if (uuid) {
         ping = await this.apiService.getPlayerPing(uuid);
+        if (!requestContext.isActive()) return null;
       }
     }
 
@@ -210,7 +240,7 @@ class ChatHandler {
       { includePrefix }
     );
 
-    this._sendAutoStatsMessage(message);
+    await this._sendAutoStatsMessage(message, requestContext);
     return stats;
   }
 
@@ -249,7 +279,7 @@ class ChatHandler {
 
       this.bwuInstance.lastQdmsg = randomMsg;
 
-      this.api.sendChatToServer(`/ac ${randomMsg}`);
+      void sendServerChat(this.api, "/ac", randomMsg, this._createRequestContext());
     } catch (e) {
       console.error(`[BWU] Error on handleAutoMessage: ${e.message}`);
     }

@@ -1,5 +1,7 @@
 const MAX_STATS_RETRIES = 3; // 玩家战绩查询失败后的最大额外重试次数
 const STATS_RETRY_DELAY = 300; // 两次战绩查询之间的等待时间，降低瞬时请求失败概率
+const MIN_MESSAGE_INTERVAL_MS = 15000;
+const MAX_MESSAGE_INTERVAL_MS = 25000;
 
 class PartyFinder {
   /**
@@ -24,6 +26,7 @@ class PartyFinder {
     this.isActive = false;
     this.state = null;
     clearTimeout(this.messageLoopTimeout);
+    this.messageLoopTimeout = null;
   }
 
   /**
@@ -73,13 +76,18 @@ class PartyFinder {
     this.state = {
       mode: Number.parseInt(mode),
       playersToFind: playersToFindNum,
+      partySize: modeNum - playersToFindNum,
       fkdrThreshold: fkdrThresholdNum,
       starsThreshold: starsThresholdNum, // 保存最低 BedWars 星数阈值
       vacancies: initialVacancies,
       foundPlayers: [],
+      partyMembers: new Set(),
+      departedMembers: new Set(),
+      pendingInvites: new Map(),
       myNick: null,
       currentSuffixIndex: -1,
       isProcessing: false,
+      searchRevision: 0,
     };
 
     this.isActive = true;
@@ -97,16 +105,12 @@ class PartyFinder {
   }
 
   /**
-   * 进入下一轮招募流程并直接开始发送招募消息。
+   * 初始化招募状态并发送第一条招募消息。
    */
   executeNextStep() {
     if (!this.isActive) return;
 
-    if (this.state.vacancies.length === 0) {
-      this.api.chat(
-        `${this.api.getPrefix()} §aFinished finding all players! Party is full.`
-      );
-      this.resetState();
+    if (this._finishIfFull()) {
       return;
     }
 
@@ -119,89 +123,180 @@ class PartyFinder {
   }
 
   /**
-   * 按固定的十五秒间隔发送当前空缺位置的招募消息。
+   * 发送招募消息，并在随机间隔后继续发送。
    */
   startMessageLoop() {
-    if (!this.isActive || this.state.isProcessing) return;
+    if (!this.isActive || !this.state || this.state.isProcessing) return;
+    if (this._finishIfFull()) return;
 
     this.state.currentSuffixIndex =
       (this.state.currentSuffixIndex + 1) % this.messageSuffixes.length;
 
     const suffix = this.messageSuffixes[this.state.currentSuffixIndex];
-    const currentPartySize = this.state.mode - this.state.vacancies.length;
     const position = this.state.vacancies[0];
-    const message = `/ac ${currentPartySize}/${this.state.mode} ${position} ${suffix}`;
+    const message = `/ac ${this._formatAnnouncement(position, suffix)}`;
 
     this.api.chat(
-      `${this.api.getPrefix()} §eLooking for player ${
-        this.state.foundPlayers.length + 1
-      }/${this.state.playersToFind} (Role: ${position}). Sending: ${message}`
+      `${this.api.getPrefix()} §eLooking for ${this.state.vacancies.length} player(s) (Role: ${position}). Sending: ${message}`
     );
     this.api.sendChatToServer(message);
 
-    const nextDelay = 15000; // 统一设置为十五秒发送一次
+    this._scheduleMessageLoop();
+  }
 
-    this.messageLoopTimeout = setTimeout(
-      () => this.startMessageLoop(),
-      nextDelay
+  _scheduleMessageLoop() {
+    clearTimeout(this.messageLoopTimeout);
+    this.messageLoopTimeout = null;
+
+    if (!this.isActive || !this.state || this.state.isProcessing) return;
+
+    this.messageLoopTimeout = setTimeout(() => {
+      this.messageLoopTimeout = null;
+      this.startMessageLoop();
+    }, MIN_MESSAGE_INTERVAL_MS + Math.floor(
+      Math.random() * (MAX_MESSAGE_INTERVAL_MS - MIN_MESSAGE_INTERVAL_MS + 1)
+    ));
+  }
+
+  _formatAnnouncement(position, suffix, randomValue = Math.random() * 100) {
+    const { mode, partySize, vacancies } = this.state;
+    const remaining = vacancies.length;
+    let template;
+
+    if (randomValue < 70) {
+      template = `${partySize}/${mode}`;
+    } else if (randomValue < 80) {
+      template = `Any ${mode}s, we're ${partySize}/${mode}`;
+    } else if (randomValue < 90) {
+      template = `Any ${remaining} for ${mode}s`;
+    } else if (randomValue < 95) {
+      template = `We're ${partySize}/${mode}, need ${remaining} more`;
+    } else {
+      template = `Need ${remaining} more for ${mode}s`;
+    }
+
+    return `${template} ${position} ${suffix}`.trim();
+  }
+
+  _finishIfFull() {
+    if (!this.state || this.state.vacancies.length > 0) return false;
+
+    this.api.chat(
+      `${this.api.getPrefix()} §aFinished finding all players! Party is full.`
     );
+    this.resetState();
+    return true;
   }
 
   async handleChatMessage(cleanMessage) {
     if (!this.isActive || !this.state) return;
 
-    if (this.state.foundPlayers.length > 0) {
-      if (this._handlePartyLeave(cleanMessage)) {
-        return;
-      }
-    }
+    if (this._handlePartyJoin(cleanMessage)) return;
+    if (this._handlePartyLeave(cleanMessage)) return;
 
-    if (this.state.isProcessing && this.state.waitingForPlayer) {
-      if (this._handleInviteResponse(cleanMessage)) {
-        return;
-      }
-    }
+    if (this._handleInviteResponse(cleanMessage)) return;
 
     if (!this.state.isProcessing) {
-      this._handleMention(cleanMessage);
+      await this._handleMention(cleanMessage);
     }
   }
 
+  _handlePartyJoin(cleanMessage) {
+    const joinMatch = cleanMessage.match(
+      /^(?:\[.*?\]\s*)*(\w{3,16}) joined the party\.$/i
+    );
+    if (!joinMatch || !this.state) return false;
+
+    const playerName = joinMatch[1];
+    const key = playerName.toLowerCase();
+    if (this.state.myNick?.toLowerCase() === key) return true;
+    if (this.state.partyMembers.has(key)) return true;
+
+    this.state.partyMembers.add(key);
+    this.state.departedMembers.delete(key);
+    this.state.partySize = Math.min(this.state.mode, this.state.partySize + 1);
+
+    const invitation = this.state.pendingInvites.get(key);
+    this.state.pendingInvites.delete(key);
+    const position = this.state.vacancies.shift() || invitation?.position || "any";
+    this.state.foundPlayers.push({ name: playerName, position });
+
+    this.state.searchRevision += 1;
+    this.state.isProcessing = false;
+    this.state.waitingForPlayer = null;
+    clearTimeout(this.messageLoopTimeout);
+    this.messageLoopTimeout = null;
+
+    this.api.chat(
+      `${this.api.getPrefix()} §a${playerName} joined! Party: ${this.state.partySize}/${this.state.mode}.`
+    );
+
+    if (this._finishIfFull()) return true;
+
+    this._scheduleMessageLoop();
+    return true;
+  }
+
   _handlePartyLeave(cleanMessage) {
-    const leaveRegex = /^(\[.*?\]\s)?(\w{3,16}) has left the party\.$/i;
+    if (
+      /^(You left the party\.|The party was disbanded\.|The party was disbanded because.*)$/i.test(
+        cleanMessage
+      )
+    ) {
+      this.resetState();
+      return true;
+    }
+
+    const leaveRegex = /^(?:\[.*?\]\s*)*(\w{3,16}) has left the party\.$/i;
     const leaveMatch = cleanMessage.match(leaveRegex);
 
-    if (leaveMatch) {
-      const playerNameWhoLeft = leaveMatch[2];
-      const playerIndex = this.state.foundPlayers.findIndex(
-        (p) => p.name.toLowerCase() === playerNameWhoLeft.toLowerCase()
-      );
+    if (!leaveMatch || !this.state) return false;
 
-      if (playerIndex > -1) {
-        clearTimeout(this.messageLoopTimeout);
-        const playerInfo = this.state.foundPlayers[playerIndex];
-        this.api.chat(
-          `${this.api.getPrefix()} §c${
-            playerInfo.name
-          } left. Finding replacement for: ${playerInfo.position}...`
-        );
-
-        this.state.foundPlayers.splice(playerIndex, 1);
-        this.state.vacancies.unshift(playerInfo.position);
-
-        this.executeNextStep();
-        return true;
-      }
+    const playerNameWhoLeft = leaveMatch[1];
+    const key = playerNameWhoLeft.toLowerCase();
+    if (this.state.departedMembers.has(key)) return true;
+    if (this.state.myNick?.toLowerCase() === key) {
+      this.resetState();
+      return true;
     }
-    return false;
+    if (this.state.partySize <= 1) return true;
+
+    const playerIndex = this.state.foundPlayers.findIndex(
+      (player) => player.name.toLowerCase() === key
+    );
+    const playerInfo =
+      playerIndex > -1 ? this.state.foundPlayers.splice(playerIndex, 1)[0] : null;
+
+    this.state.departedMembers.add(key);
+    this.state.partyMembers.delete(key);
+    this.state.pendingInvites.delete(key);
+    this.state.partySize = Math.max(1, this.state.partySize - 1);
+    this.state.vacancies.unshift(playerInfo?.position || "any");
+    this.state.searchRevision += 1;
+    this.state.isProcessing = false;
+    this.state.waitingForPlayer = null;
+    clearTimeout(this.messageLoopTimeout);
+    this.messageLoopTimeout = null;
+
+    this.api.chat(
+      `${this.api.getPrefix()} §c${playerNameWhoLeft} left. Finding replacement for: ${
+        playerInfo?.position || "any"
+      }...`
+    );
+    this._scheduleMessageLoop();
+    return true;
   }
 
   /**
    * 查询候选玩家战绩，失败后最多额外重试三次。
    */
-  async getPlayerStatsWithRetry(playerName, currentState) {
+  async getPlayerStatsWithRetry(playerName, currentState, searchRevision) {
     for (let retryCount = 0; retryCount <= MAX_STATS_RETRIES; retryCount++) {
-      if (!this.isActive || this.state !== currentState) {
+      if (
+        !this.isActive ||
+        this.state !== currentState ||
+        currentState.searchRevision !== searchRevision
+      ) {
         return null; // 自动查找已停止或状态已切换时取消剩余查询
       }
 
@@ -212,6 +307,14 @@ class PartyFinder {
         this.api.debugLog(
           `[BWU] Failed to fetch stats for ${playerName}: ${error.message}`
         );
+      }
+
+      if (
+        !this.isActive ||
+        this.state !== currentState ||
+        currentState.searchRevision !== searchRevision
+      ) {
+        return null;
       }
 
       if (stats?.isNicked) {
@@ -241,36 +344,41 @@ class PartyFinder {
     return null;
   }
 
+  sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   _handleInviteResponse(cleanMessage) {
-    const waitingFor = this.state.waitingForPlayer;
-    const joinRegex = new RegExp(
-      `^(\\[.*?\\]\\s)?${waitingFor} joined the party\\.$`,
-      "i"
-    );
-    const expireRegex = new RegExp(
-      `^The party invite to .*${waitingFor} has expired.*$`,
-      "i"
-    );
-
-    if (joinRegex.test(cleanMessage)) {
-      this.api.chat(`${this.api.getPrefix()} §a${waitingFor} joined!`);
-
-      const filledPosition = this.state.vacancies.shift();
-      this.state.foundPlayers.push({
-        name: waitingFor,
-        position: filledPosition,
-      });
-
-      this.sleep(1500).then(() => this.executeNextStep());
-      return true;
-    } else if (expireRegex.test(cleanMessage)) {
-      this.api.chat(
-        `${this.api.getPrefix()} §cInvite expired. Resuming search...`
-      );
-      this.sleep(1500).then(() => this.executeNextStep());
-      return true;
+    if (!this.state || !/^The party invite to .* has expired/i.test(cleanMessage)) {
+      return false;
     }
-    return false;
+
+    const lowerMessage = cleanMessage.toLowerCase();
+    let expiredName = null;
+    for (const [key, invitation] of this.state.pendingInvites) {
+      if (lowerMessage.includes(invitation.name.toLowerCase())) {
+        this.state.pendingInvites.delete(key);
+        expiredName = invitation.name;
+        break;
+      }
+    }
+
+    if (!expiredName && this.state.waitingForPlayer) {
+      expiredName = this.state.waitingForPlayer;
+    }
+    if (!expiredName) return false;
+
+    this.api.chat(
+      `${this.api.getPrefix()} §cInvite to ${expiredName} expired. Resuming search...`
+    );
+    if (
+      this.state.waitingForPlayer?.toLowerCase() === expiredName.toLowerCase()
+    ) {
+      this.state.waitingForPlayer = null;
+      this.state.isProcessing = false;
+      this._scheduleMessageLoop();
+    }
+    return true;
   }
 
   /**
@@ -290,21 +398,29 @@ class PartyFinder {
       if (
         messageContent
           .toLowerCase()
-          .includes(this.state.myNick.toLowerCase()) &&
+          .includes(this.state.myNick?.toLowerCase() || "") &&
+        this.state.myNick &&
         !alreadyFound
       ) {
         this.state.isProcessing = true;
         clearTimeout(this.messageLoopTimeout);
-        const currentState = this.state; // 固定本次候选处理对应的查找状态
+        this.messageLoopTimeout = null;
+        const currentState = this.state;
+        const searchRevision = ++currentState.searchRevision;
 
         this.api.chat(
           `${this.api.getPrefix()} §aMention by ${senderName}. Checking stats...`
         );
         const stats = await this.getPlayerStatsWithRetry(
           senderName,
-          currentState
+          currentState,
+          searchRevision
         );
-        if (!this.isActive || this.state !== currentState) {
+        if (
+          !this.isActive ||
+          this.state !== currentState ||
+          currentState.searchRevision !== searchRevision
+        ) {
           return; // 停止或切换查找后不再处理旧查询结果
         }
         const hasValidStats =
@@ -318,6 +434,10 @@ class PartyFinder {
           stats.stars >= this.state.starsThreshold
         ) {
           this.state.waitingForPlayer = senderName;
+          this.state.pendingInvites.set(senderName.toLowerCase(), {
+            name: senderName,
+            position: this.state.vacancies[0],
+          });
           this.api.chat(
             `${this.api.getPrefix()} §a${senderName} has ${stats.fkdr.toFixed(
               2
@@ -341,14 +461,10 @@ class PartyFinder {
             `${this.api.getPrefix()} §cSkipping ${senderName}: ${reason}.`
           );
           this.state.isProcessing = false;
-          this.startMessageLoop();
+          this._scheduleMessageLoop();
         }
       }
     }
-  }
-
-  sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
 

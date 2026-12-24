@@ -339,52 +339,6 @@ class CommandRegistry {
           optional: true,
         })
         .handler((ctx) => commandHandler.handleAllStatsCommand(ctx));
-
-      registry
-        .command("gamestats")
-        .description(
-          t(
-            "command.gamestats.description",
-            "Shows real-time in-game statistics for the current match."
-          )
-        )
-        .handler((ctx) => commandHandler.handleGameStatsCommand(ctx));
-      registry
-        .command("playerstats")
-        .description(
-          t(
-            "command.playerstats.description",
-            "Shows in-game statistics for a specific player in the current match."
-          )
-        )
-        .argument("<player>", {
-          description: t("command.playerstats.arg_player", "The player's username"),
-        })
-        .handler((ctx) => commandHandler.handlePlayerStatsCommand(ctx));
-
-      registry
-        .command("gametab")
-        .description(
-          t(
-            "command.gametab.description",
-            "Toggle or configure in-game stats display in tab."
-          )
-        )
-        .argument("[setting]", {
-          description: t(
-            "command.gametab.arg_setting",
-            "Setting to toggle: on/off, kills, deaths, fk, bb, or delay <5-10>"
-          ),
-          optional: true,
-        })
-        .argument("[value]", {
-          description: t(
-            "command.gametab.arg_value",
-            "Value for delay setting (5-10)"
-          ),
-          optional: true,
-        })
-        .handler((ctx) => commandHandler.handleGameTabCommand(ctx));
     });
   }
 }

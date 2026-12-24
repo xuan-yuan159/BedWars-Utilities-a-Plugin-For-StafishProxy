@@ -11,7 +11,7 @@ const TEAM_MAP = {
 
 class GameHandler {
   /**
-   * 初始化对局状态与可取消的自动 /who 定时器。
+   * 初始化对局状态与可取消的自动指令定时器。
    */
   constructor(api, chatHandler, tabManager) {
     this.api = api;
@@ -21,6 +21,7 @@ class GameHandler {
     this.lastCleanMessage = null;
     this.myTeamName = null;
     this.autoWhoTimer = null; // 保存自动 /who 定时器，切图或对局结束时可及时取消
+    this.autoRequeueTimer = null;
   }
 
   _t(key, params = null, fallback = null) {
@@ -92,6 +93,8 @@ class GameHandler {
       this.isBedwarsStartMessage(currentCleanMessage, lastCleanMessage);
 
     if (isNewGameStart) {
+      clearTimeout(this.autoRequeueTimer);
+      this.autoRequeueTimer = null;
       this.gameStarted = true; // 对局状态不依赖 Auto Who 或自动重进配置
 
       if (this.api.config.get("autoWho.enabled")) {
@@ -208,16 +211,25 @@ class GameHandler {
         )}`
       );
 
-      setTimeout(() => {
-        this.api.sendChatToServer(`/play ${lastGameMode}`);
+      clearTimeout(this.autoRequeueTimer);
+      this.autoRequeueTimer = setTimeout(() => {
+        this.autoRequeueTimer = null;
+        if (
+          !this.gameStarted &&
+          this.api.config.get("autoRequeueGameEnd.enabled")
+        ) {
+          this.api.sendChatToServer(`/play ${lastGameMode}`);
+        }
       }, delay);
     }
   }
 
   /**
-   * 切图时重置对局状态并取消尚未执行的自动 /who。
+   * 切图时重置对局状态并取消尚未执行的自动指令。
    */
   resetGameState() {
+    clearTimeout(this.autoRequeueTimer);
+    this.autoRequeueTimer = null;
     if (this.autoWhoTimer) {
       clearTimeout(this.autoWhoTimer);
       this.autoWhoTimer = null; // 防止旧世界的定时器在新世界发送 /who

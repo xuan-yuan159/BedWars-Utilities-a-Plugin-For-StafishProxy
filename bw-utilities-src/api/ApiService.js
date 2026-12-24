@@ -1,19 +1,48 @@
-const NETHER_API_BASE_URL = "https://netherapi.com/api"; // NetherAPI 官方兼容 Hypixel API 的基础地址
-const HYPIXEL_PLAYER_URL = "https://api.hypixel.net/v2/player"; // Hypixel 官方玩家数据接口
 const URCHIN_API_BASE_URL = "https://api.urchin.gg"; // Urchin API 基础地址
-const NETHER_PLAYER_TIMEOUT_MS = 1800; // NetherAPI 连续变慢时快速切换官方源，为十六人局保留足够总时间
-const NETHER_PLAYER_RETRY_DELAY_MS = 150; // NetherAPI 单源模式的短退避时间
-const HYPIXEL_PLAYER_TIMEOUT_MS = 2600; // 官方 API 单次请求最多等待 2.6 秒，避免拖住开局统计
-const HYPIXEL_PLAYER_RETRY_DELAY_MS = 180; // Hypixel 短暂网络故障的重试间隔
-const HYPIXEL_PLAYER_CACHE_TTL_MS = 60 * 60 * 1000; // Hypixel 官方战绩成功结果至少缓存一小时，降低大厅批量查询的额度压力
-const PLAYER_STATS_PROVIDER_MAX_ATTEMPTS = 3; // 每个战绩数据源最多实际请求三次，三次失败后才切换备用源
-const MAX_CONCURRENT_NETHER_REQUESTS = 6; // NetherAPI 每次网络尝试独立排队，让整局玩家先获得查询机会再继续重试
-const MAX_CONCURRENT_HYPIXEL_REQUESTS = 8; // 官方备用源提高批量吞吐，避免降级玩家长时间滞留在队列中
+const PLAYER_STATS_PROVIDERS = {
+  bordic: {
+    displayName: "Bordic",
+    url: "https://api.bordic.xyz/v3/cache/hypixel",
+    timeoutMs: 1800,
+    maxAttempts: 1,
+    concurrency: 6,
+  },
+  hypixel: {
+    displayName: "Hypixel Official API",
+    url: "https://api.hypixel.net/v2/player",
+    apiKeySetting: "main.hypixelApiKey",
+    apiKeyPlaceholder: "YOUR_HYPIXEL_API_KEY_HERE",
+    timeoutMs: 2600,
+    maxAttempts: 3,
+    retryDelayMs: 180,
+    concurrency: 8,
+    cacheTtlMs: 60 * 60 * 1000,
+  },
+  nether: {
+    displayName: "NetherAPI",
+    url: "https://netherapi.com/api/v2/player",
+    apiKeySetting: "main.netherApiKey",
+    apiKeyPlaceholder: "YOUR_NETHER_API_KEY_HERE",
+    timeoutMs: 1800,
+    maxAttempts: 3,
+    retryDelayMs: 150,
+    concurrency: 6,
+  },
+};
+const DEFAULT_PLAYER_STATS_PROVIDER_ORDER = ["bordic", "hypixel", "nether"];
+const LEGACY_PLAYER_STATS_PROVIDER_MODES = new Map([
+  ["nether_then_aurora", "nether_then_hypixel"],
+  ["aurora_then_nether", "hypixel_then_nether"],
+  ["aurora_only", "hypixel_only"],
+]);
 const AURORA_PING_TIMEOUT_MS = 1800; // Ping 属于可选信息，快速失败以免阻塞 Tab 战绩显示
 const AURORA_PING_MAX_ATTEMPTS = 3; // Aurora Ping 单个 UUID 最多请求三次，失败后只返回无 Ping
 const AURORA_PING_RETRY_DELAY_MS = 150; // Ping 重试使用短退避，不建立全局禁用状态
 const MAX_CONCURRENT_PING_REQUESTS = 3; // Ping 使用独立小队列，避免开局同时请求全部玩家导致 Aurora 限流
-const DEFAULT_PLAYER_STATS_PROVIDER_MODE = "nether_then_hypixel"; // 默认优先 NetherAPI，失败后自动使用 Hypixel 官方 API
+
+function isKnownStatNumber(value) {
+  return Number.isFinite(value) && value >= 0;
+}
 
 class ApiService {
   /**
@@ -27,7 +56,7 @@ class ApiService {
     this.pendingPlayerStatsRequests = new Map(); // 合并排行与 Tab 对同一玩家的战绩查询
     this.playerStatsRequestControllers = new Map(); // 保存当前代次请求控制器，刷新时可真正中止旧网络请求
     this.requestEpoch = 0; // 新对局或手动 rerank 时切换代次，避免加入上一轮卡住的请求
-    this.playerStatsProviderQueues = new Map(); // NetherAPI 与 Hypixel 分别维护网络请求队列
+    this.playerStatsProviderQueues = new Map();
     this.activePlayerStatsProviderRequests = new Map(); // 记录每个数据源当前实际占用的网络并发数
     this.loggedPlayerStatsWarnings = new Set(); // 记录已经输出的一次性配置警告，避免开局按玩家重复刷屏
     this.pendingPingRequests = new Map(); // 合并同一 UUID 的并发 Ping 查询
@@ -228,7 +257,7 @@ class ApiService {
   }
 
   /**
-   * 将玩家 UUID 标准化为两套玩家数据接口接受的无连字符形式。
+   * 将玩家 UUID 标准化为数据源接受的无连字符形式。
    */
   _normalizeUuid(uuid) {
     if (typeof uuid !== "string") return "";
@@ -239,90 +268,35 @@ class ApiService {
   }
 
   /**
-   * 读取有效的 NetherAPI Key，未配置时返回空值以便立即使用备用源。
-   */
-  _getNetherApiKey() {
-    const apiKey = this.api.config.get("main.netherApiKey");
-    const normalizedApiKey =
-      typeof apiKey === "string" ? apiKey.trim() : "";
-    if (
-      !normalizedApiKey ||
-      normalizedApiKey === "YOUR_NETHER_API_KEY_HERE"
-    ) {
-      return null;
-    }
-
-    return normalizedApiKey;
-  }
-
-  /**
-   * 读取有效的 Hypixel 官方 API Key，未配置时返回空值。
-   */
-  _getHypixelApiKey() {
-    const apiKey = this.api.config.get("main.hypixelApiKey");
-    const normalizedApiKey =
-      typeof apiKey === "string" ? apiKey.trim() : "";
-    if (
-      !normalizedApiKey ||
-      normalizedApiKey === "YOUR_HYPIXEL_API_KEY_HERE"
-    ) {
-      return null;
-    }
-
-    return normalizedApiKey;
-  }
-
-  /**
    * 读取玩家战绩源模式，并兼容尚未写入新配置的旧配置文件。
    */
-  _getPlayerStatsProviderMode() {
-    const configuredMode = this.api.config.get("playerStats.providerMode");
-    const legacyModeMap = {
-      nether_then_aurora: "nether_then_hypixel",
-      aurora_then_nether: "hypixel_then_nether",
-      aurora_only: "hypixel_only",
-    };
-    const normalizedMode = legacyModeMap[configuredMode] || configuredMode;
-    if (normalizedMode && normalizedMode !== configuredMode) {
-      this.api.config.set("playerStats.providerMode", normalizedMode); // 首次读取时把旧 Aurora 战绩模式持久迁移为对应 Hypixel 模式
+  _getPlayerStatsProviderOrder() {
+    const setting = "playerStats.providerMode";
+    const configuredMode = this.api.config.get(setting);
+    const migratedMode = LEGACY_PLAYER_STATS_PROVIDER_MODES.get(configuredMode);
+    if (migratedMode) {
+      this.api.config.set(setting, migratedMode);
     }
-    const validModes = new Set([
-      "nether_then_hypixel",
-      "hypixel_then_nether",
-      "nether_only",
-      "hypixel_only",
-    ]);
 
-    return validModes.has(normalizedMode)
-      ? normalizedMode
-      : DEFAULT_PLAYER_STATS_PROVIDER_MODE;
-  }
-
-  /**
-   * 根据配置生成本次查询使用的战绩源顺序。
-   */
-  _getPlayerStatsProviderOrder(
-    providerMode = this._getPlayerStatsProviderMode()
-  ) {
-    switch (providerMode) {
-      case "hypixel_then_nether":
-        return ["hypixel", "nether"];
-      case "nether_only":
-        return ["nether"];
-      case "hypixel_only":
-        return ["hypixel"];
-      default:
-        return ["nether", "hypixel"]; // 默认行为：NetherAPI 失败或超时后切换 Hypixel 官方 API
+    const mode = migratedMode || configuredMode;
+    if (typeof mode !== "string") {
+      return DEFAULT_PLAYER_STATS_PROVIDER_ORDER;
     }
+
+    const singleProvider = mode.endsWith("_only");
+    const order = singleProvider ? [mode.slice(0, -5)] : mode.split("_then_");
+    const validOrder =
+      (singleProvider || order.length > 1) &&
+      new Set(order).size === order.length &&
+      order.every((provider) => Object.hasOwn(PLAYER_STATS_PROVIDERS, provider));
+    return validOrder ? order : DEFAULT_PLAYER_STATS_PROVIDER_ORDER;
   }
 
   /**
    * 清空尚未开始的数据源请求，活动请求由控制器中止后自然释放槽位。
    */
   _invalidatePlayerStatsProviderQueues() {
-    for (const provider of ["nether", "hypixel"]) {
-      const queue = this.playerStatsProviderQueues.get(provider) || [];
-      this.playerStatsProviderQueues.delete(provider); // 新请求会进入新的队列，旧活动请求仍计入原并发槽位
+    for (const queue of this.playerStatsProviderQueues.values()) {
       for (const queued of queue.splice(0)) {
         queued.cancelled = true;
         const cancellationError = new Error("Request cancelled");
@@ -330,6 +304,7 @@ class ApiService {
         queued.reject(cancellationError);
       }
     }
+    this.playerStatsProviderQueues.clear(); // 新请求使用新队列，旧活动请求仍计入原并发槽位
   }
 
   /**
@@ -338,7 +313,7 @@ class ApiService {
   invalidatePendingPlayerStatsRequests() {
     this.requestEpoch++; // 旧 Promise 仍可自然结束，但新查询不会再共享它们
     for (const controller of this.playerStatsRequestControllers.values()) {
-      controller.abort(); // 立即释放旧 UUID、NetherAPI 与 Hypixel 请求占用的并发槽位
+      controller.abort();
     }
     this.playerStatsRequestControllers.clear();
     for (const controller of this.uuidRequestControllers.values()) {
@@ -360,9 +335,7 @@ class ApiService {
    * 获取战绩源用于日志和界面提示的名称。
    */
   getPlayerStatsProviderDisplayName(provider) {
-    if (provider === "nether") return "NetherAPI";
-    if (provider === "hypixel") return "Hypixel Official API";
-    return "Player Stats API";
+    return PLAYER_STATS_PROVIDERS[provider]?.displayName || "Player Stats API";
   }
 
   /**
@@ -544,18 +517,9 @@ class ApiService {
 
       const queue = this.playerStatsProviderQueues.get(provider) || [];
       queue.push({ task, resolve, reject, signal });
-      this.playerStatsProviderQueues.set(provider, queue); // 两个数据源互不阻塞各自的并发额度
+      this.playerStatsProviderQueues.set(provider, queue);
       this._drainPlayerStatsProviderQueue(provider);
     });
-  }
-
-  /**
-   * 返回指定战绩源的并发上限，兼顾 Nether 重试压力与官方 API 降级吞吐。
-   */
-  _getPlayerStatsProviderConcurrency(provider) {
-    return provider === "hypixel"
-      ? MAX_CONCURRENT_HYPIXEL_REQUESTS
-      : MAX_CONCURRENT_NETHER_REQUESTS;
   }
 
   /**
@@ -564,7 +528,7 @@ class ApiService {
   _drainPlayerStatsProviderQueue(provider) {
     const queue = this.playerStatsProviderQueues.get(provider) || [];
     let activeCount = this.activePlayerStatsProviderRequests.get(provider) || 0;
-    const concurrencyLimit = this._getPlayerStatsProviderConcurrency(provider);
+    const concurrencyLimit = PLAYER_STATS_PROVIDERS[provider].concurrency;
 
     while (activeCount < concurrencyLimit && queue.length > 0) {
       const queued = queue.shift();
@@ -602,33 +566,6 @@ class ApiService {
     if (queue.length === 0) {
       this.playerStatsProviderQueues.delete(provider); // 空队列不保留无用数组引用
     }
-  }
-
-  /**
-   * 检查数据源配置并启动查询，每次实际网络尝试由重试器公平排队。
-   */
-  _requestPlayerStatsProvider(
-    provider,
-    uuid,
-    signal = null
-  ) {
-    const isConfigured = provider === "nether"
-      ? Boolean(this._getNetherApiKey())
-      : Boolean(this._getHypixelApiKey());
-    if (!isConfigured) {
-      return Promise.resolve({
-        success: false,
-        failureReason: "not_configured",
-      }); // 未配置的数据源直接交给备用源，不占用网络并发队列
-    }
-
-    if (signal?.aborted) {
-      return Promise.resolve({ success: false, failureReason: "cancelled" });
-    }
-
-    return provider === "nether"
-      ? this._requestNetherPlayer(uuid, signal)
-      : this._requestHypixelPlayer(uuid, signal); // 不记录跨玩家禁用状态，每次重试会回到队尾避免少数玩家独占槽位
   }
 
   _getRankDisplay(player) {
@@ -693,7 +630,7 @@ class ApiService {
   }
 
   /**
-   * 按配置的主备顺序获取玩家 BedWars 战绩，并合并同玩家的并发查询。
+   * 按配置的优先级获取玩家 BedWars 战绩，并合并同玩家的并发查询。
    */
   async getPlayerStats(playerName, knownUuid = null) {
     const normalizedName = String(playerName || "").trim();
@@ -712,8 +649,11 @@ class ApiService {
     const lookupUuid = resolvedName
       ? null
       : this._normalizeUuid(knownUuid) || proxyUuid || null; // Denicker 真实名禁止沿用 Nick UUID，普通玩家在合并请求前优先锁定 /who 或代理 UUID
-    const providerMode = this._getPlayerStatsProviderMode();
-    const cacheKey = `${providerMode}:${lookupName.toLowerCase()}`; // 按数据源模式缓存，Key 变化不影响成功结果复用
+    const providerOrder = this._getPlayerStatsProviderOrder();
+    const providerMode = providerOrder.length === 1
+      ? `${providerOrder[0]}_only`
+      : providerOrder.join("_then_");
+    const cacheKey = `${providerMode}:${lookupName.toLowerCase()}`; // 按数据源顺序缓存，Key 变化不影响成功结果复用
     const uuidRequestScope = lookupUuid || "resolve_uuid";
     const requestKey = `${this.requestEpoch}:${cacheKey}:${uuidRequestScope}`; // 已有 UUID 的强查询不复用早期无 UUID 请求，避免直接继承 uuid_unavailable
     const cached = this.cache.getPlayerStats(cacheKey);
@@ -723,8 +663,6 @@ class ApiService {
     if (pendingRequest) return pendingRequest;
 
     const requestEpoch = this.requestEpoch;
-    const providerOrder = this._getPlayerStatsProviderOrder(providerMode);
-
     const requestController = new AbortController();
     this.playerStatsRequestControllers.set(requestKey, requestController); // 当前代次失效时立即中止完整查询链
     const staleResult = this._createUnavailableStats(
@@ -779,10 +717,7 @@ class ApiService {
   ) {
     const failureReason = result?.failureReason || "unknown";
 
-    const logPrefix =
-      provider === "nether"
-        ? "[BWU NETHER API]"
-        : "[BWU HYPIXEL API]"; // Aurora 日志前缀仅保留给独立 Ping 查询
+    const logPrefix = `[BWU ${provider.toUpperCase()} API]`;
     const fallbackText = nextProvider
       ? `; switching to ${this.getPlayerStatsProviderDisplayName(nextProvider)}`
       : "";
@@ -800,11 +735,13 @@ class ApiService {
 
     if (
       failureReason === "player_not_found" ||
+      failureReason === "no_cached_player_data" ||
+      failureReason === "unsupported_uuid" ||
       failureReason === "http_404"
     ) {
       this.api.debugLog(
-        `${logPrefix} No player data for ${playerName}${fallbackText}`
-      ); // 单个玩家不存在属于预期业务结果，不在普通控制台刷错误
+        `${logPrefix} No player data for ${playerName} (${failureReason})${fallbackText}`
+      );
       return;
     }
 
@@ -843,7 +780,7 @@ class ApiService {
     if (!uuid) {
       this.api.debugLog(
         `[BWU PLAYER STATS] Skipped provider query for ${playerName}: UUID unavailable`
-      ); // NetherAPI 与 Hypixel 官方接口都需要 UUID，明确记录未进入数据源的唯一正常原因
+      );
       return this._createUnavailableStats(
         playerName,
         uuidResult.failureReason || "uuid_unavailable"
@@ -858,7 +795,7 @@ class ApiService {
         provider,
         uuid,
         signal
-      ); // 每个数据源内部最多尝试三次，最终失败后才继续下一个数据源
+      );
 
       if (signal?.aborted || requestEpoch !== this.requestEpoch) {
         return this._createUnavailableStats(playerName, "stale_request");
@@ -874,13 +811,10 @@ class ApiService {
           if (confirmedName) {
             this.cache.setUuid(confirmedName, uuid); // 真实显示名与 UUID 一起缓存，供后续 Ping/Tag 使用
           }
-          const providerCacheTtlMs = provider === "hypixel"
-            ? HYPIXEL_PLAYER_CACHE_TTL_MS
-            : null; // 官方 API 结果使用独立长缓存，NetherAPI 继续服从用户配置
           this.cache.setPlayerStats(
             cacheKey,
             relevantStats,
-            providerCacheTtlMs
+            PLAYER_STATS_PROVIDERS[provider].cacheTtlMs
           ); // 只有当前代次可以写入成功缓存，避免旧请求覆盖手动刷新
         }
 
@@ -900,7 +834,7 @@ class ApiService {
         playerName,
         result,
         nextProvider
-      ); // 每个实际尝试过的战绩源失败后立即记录，方便区分 NetherAPI 与 Hypixel 官方 API
+      );
     }
 
     return this._createUnavailableStats(
@@ -910,35 +844,43 @@ class ApiService {
   }
 
   /**
-   * 请求 NetherAPI 玩家数据，当前数据源最多尝试三次后再切换备用源。
+   * 查询 Hypixel 格式的玩家数据，每次网络尝试进入对应数据源的队列。
    */
-  async _requestNetherPlayer(uuid, signal = null) {
-    const apiKey = this._getNetherApiKey();
-    if (!apiKey) {
-      return { success: false, failureReason: "not_configured" };
+  async _requestPlayerStatsProvider(provider, uuid, signal = null) {
+    if (signal?.aborted) {
+      return { success: false, failureReason: "cancelled" };
+    }
+    if (
+      provider === "bordic" &&
+      !/^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/.test(uuid)
+    ) {
+      return { success: false, failureReason: "unsupported_uuid" };
+    }
+
+    const settings = PLAYER_STATS_PROVIDERS[provider];
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": "BedWarsUtilities/2.2.1",
+    };
+    if (settings.apiKeySetting) {
+      const configuredKey = this.api.config.get(settings.apiKeySetting);
+      const apiKey = typeof configuredKey === "string" ? configuredKey.trim() : "";
+      if (!apiKey || apiKey === settings.apiKeyPlaceholder) {
+        return { success: false, failureReason: "not_configured" };
+      }
+      headers["API-Key"] = apiKey;
     }
 
     try {
       const { response, data, attempts } = await this._fetchJsonWithRetry(
-        `${NETHER_API_BASE_URL}/v2/player?uuid=${encodeURIComponent(uuid)}`, // NetherAPI 为默认首选玩家战绩源
+        `${settings.url}?uuid=${encodeURIComponent(uuid)}`,
+        { headers, signal },
         {
-          headers: {
-            Accept: "application/json",
-            "API-Key": apiKey, // NetherAPI 使用 API-Key 请求头鉴权
-            "User-Agent": "BedWarsUtilities/2.2.1", // 标记当前插件版本，便于数据源侧排查请求
-          },
-          signal, // 新局、切图或 rerank 时中止旧 NetherAPI 请求
-        },
-        {
-          timeoutMs: NETHER_PLAYER_TIMEOUT_MS,
-          maxAttempts: PLAYER_STATS_PROVIDER_MAX_ATTEMPTS, // 当前 NetherAPI 固定最多尝试三次
-          retryDelayMs: NETHER_PLAYER_RETRY_DELAY_MS,
+          timeoutMs: settings.timeoutMs,
+          maxAttempts: settings.maxAttempts,
+          retryDelayMs: settings.retryDelayMs,
           executeAttempt: (task) =>
-            this._enqueuePlayerStatsProviderRequest(
-              "nether",
-              task,
-              signal
-            ), // 每次重试重新排到队尾，确保后续玩家不会在未查询前被前面玩家阻塞
+            this._enqueuePlayerStatsProviderRequest(provider, task, signal),
           shouldRetryResponse: (retryResponse, retryData) =>
             retryResponse.status === 408 ||
             retryResponse.status === 425 ||
@@ -951,31 +893,55 @@ class ApiService {
         }
       );
 
+      if (provider === "bordic" && response.status === 404) {
+        return {
+          success: false,
+          failureReason: "no_cached_player_data",
+          attempts,
+        };
+      }
       if (!response.ok) {
         return {
           success: false,
           failureReason: `http_${response.status}`,
+          errorMessage: provider === "hypixel" ? data?.cause || data?.error : null,
           attempts,
         };
       }
       if (!data?.success) {
+        const reason = data?.cause || data?.error || "api_error";
         return {
           success: false,
-          failureReason: data?.cause || data?.error || "api_error",
+          failureReason:
+            provider === "bordic" && this._isPlayerNotFoundFailureReason(reason)
+              ? "no_cached_player_data"
+              : reason,
           attempts,
         };
       }
       if (!data.player) {
         return {
           success: false,
-          failureReason: "player_not_found",
+          failureReason: provider === "bordic"
+            ? "no_cached_player_data"
+            : "player_not_found",
           attempts,
-        }; // NetherAPI 没有该 UUID 时不影响其他玩家查询
+        };
       }
-      if (!this._isValidPlayerPayload(data.player, uuid)) {
+      if (
+        !this._isValidPlayerPayload(data.player, uuid) ||
+        (provider === "bordic" && this._normalizeUuid(data.player.uuid) !== uuid)
+      ) {
         return {
           success: false,
           failureReason: "invalid_player_payload",
+          attempts,
+        };
+      }
+      if (provider === "bordic" && !this._hasBordicCoreStats(data.player)) {
+        return {
+          success: false,
+          failureReason: "no_cached_player_data",
           attempts,
         };
       }
@@ -993,103 +959,23 @@ class ApiService {
           this._isTimeoutError(error) || this._isCancellationError(error)
             ? null
             : error?.message,
-        attempts: error?.attempts || PLAYER_STATS_PROVIDER_MAX_ATTEMPTS,
+        attempts: error?.attempts || settings.maxAttempts,
       };
     }
   }
 
   /**
-   * 请求 Hypixel 官方玩家数据，当前数据源最多尝试三次后再切换备用源。
+   * 确认缓存包含星级和计算两项比率所需的计数，保留有效的零值。
    */
-  async _requestHypixelPlayer(uuid, signal = null) {
-    const apiKey = this._getHypixelApiKey();
-    if (!apiKey) {
-      return { success: false, failureReason: "not_configured" };
-    }
-
-    try {
-      const { response, data, attempts } = await this._fetchJsonWithRetry(
-        `${HYPIXEL_PLAYER_URL}?uuid=${encodeURIComponent(uuid)}`, // Hypixel 官方 API 作为主源或备用源
-        {
-          headers: {
-            Accept: "application/json",
-            "API-Key": apiKey, // Hypixel 官方接口使用 API-Key 请求头鉴权
-            "User-Agent": "BedWarsUtilities/2.2.1", // 标记当前插件版本，便于官方接口侧排查请求
-          },
-          signal, // 新局、切图或 rerank 时中止旧 Hypixel 请求
-        },
-        {
-          timeoutMs: HYPIXEL_PLAYER_TIMEOUT_MS,
-          maxAttempts: PLAYER_STATS_PROVIDER_MAX_ATTEMPTS, // 当前 Hypixel API 固定最多尝试三次
-          retryDelayMs: HYPIXEL_PLAYER_RETRY_DELAY_MS,
-          executeAttempt: (task) =>
-            this._enqueuePlayerStatsProviderRequest(
-              "hypixel",
-              task,
-              signal
-            ), // 备用源同样按单次尝试公平调度，整批玩家可以稳定推进
-          shouldRetryResponse: (retryResponse, retryData) =>
-            retryResponse.status === 408 ||
-            retryResponse.status === 425 ||
-            retryResponse.status >= 500 ||
-            (retryResponse.ok && retryData?.success === false) ||
-            (retryResponse.ok &&
-              retryData?.success &&
-              retryData.player &&
-              !this._isValidPlayerPayload(retryData.player, uuid)), // 临时错误或无效响应重试，鉴权/限流/不存在玩家直接切换
-        }
-      );
-
-      if (!response.ok) {
-        return {
-          success: false,
-          failureReason: `http_${response.status}`,
-          errorMessage: data?.cause || data?.error || null,
-          attempts,
-        };
-      }
-      if (!data?.success) {
-        return {
-          success: false,
-          failureReason: data?.cause || data?.error || "api_error",
-          attempts,
-        };
-      }
-      if (!data.player) {
-        return {
-          success: false,
-          failureReason: "player_not_found",
-          attempts,
-        }; // 单个 UUID 不存在时直接交给备用源
-      }
-      if (!this._isValidPlayerPayload(data.player, uuid)) {
-        return {
-          success: false,
-          failureReason: "invalid_player_payload",
-          attempts,
-        };
-      }
-
-      return {
-        success: true,
-        player: data.player,
-        attempts,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        failureReason: this._isCancellationError(error)
-          ? "cancelled"
-          : this._isTimeoutError(error)
-            ? "timeout"
-            : "api_error",
-        errorMessage:
-          this._isTimeoutError(error) || this._isCancellationError(error)
-            ? null
-            : error?.message,
-        attempts: error?.attempts || PLAYER_STATS_PROVIDER_MAX_ATTEMPTS,
-      };
-    }
+  _hasBordicCoreStats(player) {
+    const stats = player.stats?.Bedwars;
+    return [
+      player.achievements?.bedwars_level,
+      stats?.final_kills_bedwars,
+      stats?.final_deaths_bedwars,
+      stats?.wins_bedwars,
+      stats?.losses_bedwars,
+    ].every(isKnownStatNumber);
   }
 
   /**
@@ -1139,6 +1025,10 @@ class ApiService {
     const finalDeaths = this._normalizeStatNumber(stats.final_deaths_bedwars);
     const wins = this._normalizeStatNumber(stats.wins_bedwars);
     const losses = this._normalizeStatNumber(stats.losses_bedwars);
+    const normalizeOptionalStat = (value) =>
+      source === "bordic" && !isKnownStatNumber(value)
+        ? undefined
+        : this._normalizeStatNumber(value);
 
     return {
       rank: rankDisplay,
@@ -1153,8 +1043,8 @@ class ApiService {
       fkdr: finalKills / Math.max(1, finalDeaths),
       final_kills: finalKills,
       final_deaths: finalDeaths,
-      beds_broken: this._normalizeStatNumber(stats.beds_broken_bedwars),
-      winstreak: this._normalizeStatNumber(stats.winstreak),
+      beds_broken: normalizeOptionalStat(stats.beds_broken_bedwars),
+      winstreak: normalizeOptionalStat(stats.winstreak),
       wins,
       losses,
       wlr: wins / Math.max(1, losses),
@@ -1186,9 +1076,13 @@ class ApiService {
     const providerFailures = String(failureReason || "")
       .split("|")
       .map((failure) => failure.slice(failure.indexOf(":") + 1));
-    const unavailableProviders = new Set(["not_configured"]);
+    const inconclusiveReasons = new Set([
+      "not_configured",
+      "no_cached_player_data",
+      "unsupported_uuid",
+    ]);
     const reportedReasons = providerFailures.filter(
-      (reason) => !unavailableProviders.has(reason)
+      (reason) => !inconclusiveReasons.has(reason)
     );
 
     return (
@@ -1196,7 +1090,7 @@ class ApiService {
       reportedReasons.every((reason) =>
         this._isPlayerNotFoundFailureReason(reason)
       )
-    ); // 未配置的数据源不参与判断，任何真实请求故障都不能误判成 Nick
+    ); // 第三方缓存未命中或缺少 Key 不能单独判定玩家是 Nick
   }
 
   /**
@@ -1269,7 +1163,7 @@ class ApiService {
       );
 
       if (response.status === 404) {
-        this.cache.setUrchinTags(playerName, []); // 有效的未找到响应按无标签缓存十分钟，避免大厅重复查询
+        this.cache.setUrchinTags(playerName, []); // 有效的未找到响应按无标签缓存两小时，避免大厅重复查询
         return []; // 未找到玩家或标签时按无标签处理
       }
 
@@ -1288,7 +1182,7 @@ class ApiService {
       }
 
       const tags = data.tags;
-      this.cache.setUrchinTags(playerName, tags); // 成功的有标签或空标签响应统一缓存十分钟
+      this.cache.setUrchinTags(playerName, tags); // 成功的有标签或空标签响应统一缓存两小时
       const responseUuid = this._normalizeUuid(data.uuid);
       if (responseUuid && responseUuid !== this._normalizeUuid(playerName)) {
         this.cache.setUrchinTags(responseUuid, tags); // 同一结果同时覆盖 UUID 查询键，避免名称与 UUID 重复请求

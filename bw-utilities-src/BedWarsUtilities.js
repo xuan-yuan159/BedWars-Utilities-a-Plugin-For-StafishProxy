@@ -7,7 +7,6 @@ const GameHandler = require("./handlers/GameHandler");
 const TeamRanking = require("./features/TeamRanking");
 const TabManager = require("./features/TabManager");
 const PartyFinder = require("./features/PartyFinder");
-const InGameTracker = require("./features/InGameTracker");
 const CommandRegistry = require("./core/CommandRegistry");
 
 class BedWarsUtilities {
@@ -21,13 +20,7 @@ class BedWarsUtilities {
     this.statsFormatter = new StatsFormatter(api);
     this.teamRanking = new TeamRanking(api, this.apiService, this);
     this.partyFinder = new PartyFinder(api, this.apiService);
-    this.inGameTracker = new InGameTracker(api, this.apiService, this);
-    this.tabManager = new TabManager(
-      api,
-      this.apiService,
-      this.statsFormatter,
-      this
-    );
+    this.tabManager = new TabManager(api, this.apiService, this.statsFormatter);
 
     this.chatHandler = new ChatHandler(
       api,
@@ -55,7 +48,7 @@ class BedWarsUtilities {
     this.activeRankingRunId = null; // 仅当前代次允许发送队伍统计消息
     this.resolvedNicks = new Map();
     this.realNameToNickMap = new Map();
-    this.playerStatsApiCheckPerformed = false; // 玩家战绩主备 API 启动连通性检查只执行一次
+    this.playerStatsApiCheckPerformed = false; // 玩家战绩源连通性检查只执行一次
     this.lastGameMode = null;
     this._suppressNextLocraw = 0;
     this._lastLocrawAt = 0;
@@ -343,11 +336,11 @@ class BedWarsUtilities {
   }
 
   /**
-   * 在首次加入服务器时检查当前配置的玩家战绩主备链路。
+   * 在首次加入服务器时按配置的优先级检查玩家战绩源。
    */
   async _initialPlayerStatsApiCheck() {
     setTimeout(async () => {
-      const result = await this.apiService.testPlayerStatsApi(); // 按配置测试 NetherAPI 与 Hypixel 官方主备链路
+      const result = await this.apiService.testPlayerStatsApi();
 
       const fadeIn = 10; // 10 ticks = 0.5s
       const stay = 40; // 40 ticks = 2.0s
@@ -403,9 +396,6 @@ class BedWarsUtilities {
       if (this.partyFinder.isActive) {
         this.partyFinder.handleChatMessage(cleanMessage);
       }
-
-      // Process in-game events (kills, deaths, beds)
-      this.inGameTracker.processMessage(cleanMessage);
 
       const isNewGameStart =
         !this.gameHandler.gameStarted &&
@@ -527,7 +517,6 @@ class BedWarsUtilities {
     this.tabManager.clearManagedPlayers("all");
     this.gameHandler.resetGameState();
     this.commandHandler.cancelPendingShout();
-    this.inGameTracker.stopTracking();
     this.lastCleanMessage = null;
     this.requeueTriggered = false;
     this.resolvedNicks.clear();
@@ -603,14 +592,6 @@ class BedWarsUtilities {
             }
           }
         });
-
-      if (
-        this.gameHandler.gameStarted &&
-        !this.inGameTracker.isTracking
-      ) {
-        // 仅在本局尚未追踪时初始化，手动 rerank 不清空已经累计的对局数据
-        this.inGameTracker.startTracking(new Set(resolvedPlayerNames));
-      }
     }
 
     const playerPairs = originalPlayerNames.map((originalName, index) => ({

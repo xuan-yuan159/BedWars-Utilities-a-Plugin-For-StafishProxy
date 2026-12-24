@@ -1,5 +1,6 @@
 const path = require("node:path");
 const fs = require("node:fs");
+const { sendServerChat } = require("../utils/ServerChat");
 
 class CommandHandler {
   constructor(
@@ -342,7 +343,7 @@ class CommandHandler {
       return;
     }
 
-    this.api.config.set("main.netherApiKey", trimmedKey); // 保存 NetherAPI API Key，默认主查询会优先使用
+    this.api.config.set("main.netherApiKey", trimmedKey);
     this.api.chat(
       `${this.api.getPrefix()} §a${this._t(
         "chat.command.api_key.nether_set",
@@ -353,7 +354,7 @@ class CommandHandler {
   }
 
   /**
-   * 保存 Hypixel 官方 API Key，供玩家战绩主备查询使用。
+   * 保存 Hypixel 官方 API Key，供玩家战绩查询使用。
    */
   handleSetHypixelCommand(ctx) {
     const apikey = ctx.args.apikey;
@@ -1015,9 +1016,13 @@ class CommandHandler {
    * 按当前 Tab 玩家列表批量查询并发送战绩，失败或 Nick 玩家不额外请求 Ping。
    */
   async handleAllStatsCommand(ctx) {
+    const requestEpoch = this.apiService.requestEpoch;
     try {
       const colorFilter = ctx.args.color?.toLowerCase();
       const sendTo = ctx.args.sendTo?.toLowerCase() || "private";
+      const isActive = () =>
+        this.apiService.requestEpoch === requestEpoch &&
+        (sendTo !== "party" || this.bwu.inParty === true);
 
       // Validate sendTo argument
       if (!["private", "team", "party"].includes(sendTo)) {
@@ -1142,12 +1147,14 @@ class CommandHandler {
 
       // Display stats for each player
       for (const playerName of playersToShow) {
+        if (!isActive()) return;
         // Get real name if nicked
         const realName =
           this.bwu.resolvedNicks.get(playerName.toLowerCase()) || playerName;
 
         // Fetch stats
         const stats = await this.apiService.getPlayerStats(realName);
+        if (!isActive()) return;
         
         let ping = null;
         if (
@@ -1157,10 +1164,12 @@ class CommandHandler {
           !stats.unavailable
         ) {
           const uuid = stats.uuid || await this.apiService.getUuid(realName); // 复用战绩响应确认的 UUID，避免重复解析名称
+          if (!isActive()) return;
           if (uuid) {
             ping = await this.apiService.getPlayerPing(uuid);
           }
         }
+        if (!isActive()) return;
 
         // Format stats message
         const message = this.bwu.statsFormatter.formatStats(
@@ -1175,11 +1184,14 @@ class CommandHandler {
         if (sendTo === "private") {
           this.api.chat(message);
         } else {
-          const cleanMessage = message.replaceAll(/§[0-9a-fk-or]/g, "");
-          if (sendTo === "team") {
-            this.api.sendChatToServer(`/ac ${cleanMessage}`);
-          } else if (sendTo === "party") {
-            this.api.sendChatToServer(`/pc ${cleanMessage}`);
+          const sent = await sendServerChat(
+            this.api,
+            sendTo === "team" ? "/ac" : "/pc",
+            message,
+            { isActive }
+          );
+          if (!sent) {
+            return;
           }
         }
 
@@ -1202,151 +1214,6 @@ class CommandHandler {
     if (!rawPrefix) return null;
     const match = rawPrefix.match(/[A-Z]/);
     return match ? match[0] : null;
-  }
-
-  handleGameStatsCommand(ctx) {
-    this.bwu.inGameTracker.displayGameStats();
-  }
-  handlePlayerStatsCommand(ctx) {
-    const playerName = ctx.args.player;
-    if (!playerName) {
-      this.api.chat(
-        `${this.api.getPrefix()} §c${this._t(
-          "chat.command.usage.playerstats",
-          null,
-          "Usage: /bwu playerstats <player>"
-        )}`
-      );
-      return;
-    }
-    this.bwu.inGameTracker.displayPlayerStats(playerName);
-  }
-
-  handleGameTabCommand(ctx) {
-    const setting = ctx.args.setting?.toLowerCase();
-    const value = ctx.args.value;
-
-    // If no args, show current settings
-    if (!setting) {
-      const showInTab = this.api.config.get("inGameTracker.showInTab");
-      const delay = this.api.config.get("inGameTracker.tabDelay");
-      const showKills = this.api.config.get("inGameTracker.tabShowKills");
-      const showDeaths = this.api.config.get("inGameTracker.tabShowDeaths");
-      const showFK = this.api.config.get("inGameTracker.tabShowFinalKills");
-      const showBB = this.api.config.get("inGameTracker.tabShowBedBreaks");
-
-      this.api.chat(
-        `${this.api.getPrefix()} §6§l═══ ${this._t(
-          "chat.command.gametab.header",
-          null,
-          "Game Tab Settings"
-        )} ═══`
-      );
-      this.api.chat(`  §7Show In Tab: ${showInTab ? "§aON" : "§cOFF"}`);
-      this.api.chat(`  §7Delay: §e${delay}s`);
-      this.api.chat(`  §7Show Kills: ${showKills ? "§aON" : "§cOFF"}`);
-      this.api.chat(`  §7Show Deaths: ${showDeaths ? "§aON" : "§cOFF"}`);
-      this.api.chat(`  §7Show Final Kills: ${showFK ? "§aON" : "§cOFF"}`);
-      this.api.chat(`  §7Show Bed Breaks: ${showBB ? "§aON" : "§cOFF"}`);
-      this.api.chat(
-        `  §8${this._t(
-          "chat.command.usage.gametab",
-          null,
-          "Usage: /bwu gametab <on|off|kills|deaths|fk|bb|delay> [value]"
-        )}`
-      );
-      return;
-    }
-
-    switch (setting) {
-      case "on":
-        this.api.config.set("inGameTracker.showInTab", true);
-        this.api.chat(
-          `${this.api.getPrefix()} §a${this._t(
-            "chat.command.gametab.enabled",
-            null,
-            "Game stats in tab enabled!"
-          )}`
-        );
-        // Start alternation if game is in progress
-        if (this.bwu.inGameTracker.isTracking) {
-          this.bwu.tabManager.startTabAlternation();
-        }
-        break;
-
-      case "off":
-        this.api.config.set("inGameTracker.showInTab", false);
-        this.api.chat(
-          `${this.api.getPrefix()} §c${this._t(
-            "chat.command.gametab.disabled",
-            null,
-            "Game stats in tab disabled!"
-          )}`
-        );
-        this.bwu.tabManager.stopTabAlternation();
-        break;
-
-      case "kills":
-        const newKills = !this.api.config.get("inGameTracker.tabShowKills");
-        this.api.config.set("inGameTracker.tabShowKills", newKills);
-        this.api.chat(`${this.api.getPrefix()} §7Show Kills: ${newKills ? "§aON" : "§cOFF"}`);
-        break;
-
-      case "deaths":
-        const newDeaths = !this.api.config.get("inGameTracker.tabShowDeaths");
-        this.api.config.set("inGameTracker.tabShowDeaths", newDeaths);
-        this.api.chat(`${this.api.getPrefix()} §7Show Deaths: ${newDeaths ? "§aON" : "§cOFF"}`);
-        break;
-
-      case "fk":
-        const newFK = !this.api.config.get("inGameTracker.tabShowFinalKills");
-        this.api.config.set("inGameTracker.tabShowFinalKills", newFK);
-        this.api.chat(`${this.api.getPrefix()} §7Show Final Kills: ${newFK ? "§aON" : "§cOFF"}`);
-        break;
-
-      case "bb":
-        const newBB = !this.api.config.get("inGameTracker.tabShowBedBreaks");
-        this.api.config.set("inGameTracker.tabShowBedBreaks", newBB);
-        this.api.chat(`${this.api.getPrefix()} §7Show Bed Breaks: ${newBB ? "§aON" : "§cOFF"}`);
-        break;
-
-      case "delay":
-        const delayVal = parseInt(value);
-        if (isNaN(delayVal) || delayVal < 5 || delayVal > 10) {
-          this.api.chat(
-            `${this.api.getPrefix()} §c${this._t(
-              "chat.command.gametab.delay_invalid",
-              null,
-              "Delay must be between 5 and 10 seconds."
-            )}`
-          );
-          return;
-        }
-        this.api.config.set("inGameTracker.tabDelay", delayVal);
-        this.api.chat(`${this.api.getPrefix()} §7Tab delay set to §e${delayVal}s`);
-        // Restart alternation with new delay if running
-        if (this.bwu.tabManager.tabAlternationInterval) {
-          this.bwu.tabManager.stopTabAlternation();
-          this.bwu.tabManager.startTabAlternation();
-        }
-        break;
-
-      default:
-        this.api.chat(
-          `${this.api.getPrefix()} §c${this._t(
-            "chat.command.gametab.unknown_setting",
-            { setting },
-            `Unknown setting: ${setting}`
-          )}`
-        );
-        this.api.chat(
-          `${this.api.getPrefix()} §7${this._t(
-            "chat.command.usage.gametab",
-            null,
-            "Usage: /bwu gametab <on|off|kills|deaths|fk|bb|delay> [value]"
-          )}`
-        );
-    }
   }
 }
 

@@ -1,157 +1,19 @@
 class TabManager {
   /**
-   * 管理 Tab 战绩后缀与对局内轮播状态
+   * 管理 Tab 战绩后缀与异步刷新状态
    */
-  constructor(api, apiService, statsFormatter, bwuInstance) {
+  constructor(api, apiService, statsFormatter) {
     this.api = api;
     this.apiService = apiService;
     this.statsFormatter = statsFormatter;
-    this.bwu = bwuInstance;
     this.managedPlayers = new Map();
     this.pendingPlayerRetries = new Map();
     this.activePlayerRenders = new Map(); // 按玩家记录当前有效渲染，Denicker 更新真实名时可废弃旧结果
     this.renderGeneration = 0; // 每次 /who、rerank 或切图后递增，阻止旧异步结果回写 Tab
     this.maxPlayerRenderRetries = 4;
     this.playerRenderRetryDelayMs = 400;
-    
-    // Tab alternation state
-    this.showingGameStats = false;
-    this.tabAlternationInterval = null;
-    this.cachedRegularStats = new Map(); // Store regular stats suffixes
     this.displayRefreshInterval = null; // 定时重挂后缀，避免名字颜色状态被旧渲染卡住
     this.displayRefreshIntervalMs = 1500; // 定时重挂后缀的间隔，覆盖玩家复活后的颜色恢复
-  }
-
-  /**
-   * Start alternating between regular stats and game stats in tab
-   */
-  startTabAlternation() {
-    if (this.tabAlternationInterval) {
-      return; // Already running
-    }
-
-    if (!this.api.config.get("inGameTracker.showInTab")) {
-      return; // Feature disabled
-    }
-
-    const delaySeconds = this.api.config.get("inGameTracker.tabDelay") || 5;
-    const delayMs = delaySeconds * 1000;
-
-    this.api.debugLog(`[BWU TabManager] Starting tab alternation with ${delaySeconds}s delay`);
-
-    this.tabAlternationInterval = setInterval(() => {
-      this._toggleTabStats();
-    }, delayMs);
-  }
-
-  /**
-   * 停止对局内轮播并恢复常规战绩显示
-   */
-  stopTabAlternation() {
-    if (this.tabAlternationInterval) {
-      clearInterval(this.tabAlternationInterval);
-      this.tabAlternationInterval = null;
-    }
-
-    // Restore regular stats
-    if (this.showingGameStats) {
-      this.showingGameStats = false;
-      this._restoreRegularStats();
-    }
-
-    this.stopDisplayRefreshLoop(); // 对局轮播结束后停止周期性重刷
-    this.cachedRegularStats.clear();
-    this.api.debugLog(`[BWU TabManager] Stopped tab alternation`);
-  }
-
-  /**
-   * Toggle between regular stats and game stats display
-   */
-  _toggleTabStats() {
-    if (!this.bwu.inGameTracker.isTracking) {
-      return; // No game in progress
-    }
-
-    if (this.showingGameStats) {
-      this.showingGameStats = false;
-      this._restoreRegularStats();
-      return;
-    }
-
-    if (!this._hasAnyRenderableGameStats()) {
-      this._restoreRegularStats();
-      return;
-    }
-
-    this.showingGameStats = true;
-    this._showGameStats();
-  }
-
-  /**
-   * 在 Tab 中显示对局内实时数据，并同步刷新名字颜色状态
-   */
-  _showGameStats() {
-    for (const [playerName, data] of this.managedPlayers.entries()) {
-      if (!data.uuid) continue;
-
-      const gameStats = this._getGameStatsForEntry(playerName, data);
-      const hasRenderableStats = this._hasNonZeroEnabledGameStats(gameStats);
-
-      if (hasRenderableStats) {
-        const gameStatsSuffix = this.statsFormatter.formatGameStatsForTab(gameStats);
-        if (gameStatsSuffix) {
-          this._applyDisplayNameSuffix(data.uuid, gameStatsSuffix); // 轮播到对局数据时强制重建显示名
-          continue;
-        }
-      }
-
-      const cachedSuffix = this.cachedRegularStats.get(playerName);
-      if (cachedSuffix) {
-        this._applyDisplayNameSuffix(data.uuid, cachedSuffix); // 无对局数据时回落常规后缀并刷新颜色
-      }
-    }
-  }
-
-  /**
-   * 从缓存恢复常规战绩后缀，并同步刷新名字颜色状态
-   */
-  _restoreRegularStats() {
-    for (const [playerName, data] of this.managedPlayers.entries()) {
-      if (!data.uuid) continue;
-
-      const cachedSuffix = this.cachedRegularStats.get(playerName);
-      if (cachedSuffix) {
-        this._applyDisplayNameSuffix(data.uuid, cachedSuffix); // 切回常规战绩时也重新挂载后缀
-      }
-    }
-  }
-
-  /**
-   * 在对局数据变化时刷新单个玩家的 Tab 后缀
-   */
-  updatePlayerGameStats(playerName) {
-    if (!this.showingGameStats) return;
-    if (!this.api.config.get("inGameTracker.showInTab")) return;
-
-    const managedEntry = this._findManagedPlayerEntry(playerName);
-    if (!managedEntry?.data?.uuid) return;
-    const { key: managedPlayerName, data } = managedEntry;
-
-    const gameStats = this._getGameStatsForEntry(managedPlayerName, data);
-    if (!gameStats) return;
-
-    if (this._hasNonZeroEnabledGameStats(gameStats)) {
-      const gameStatsSuffix = this.statsFormatter.formatGameStatsForTab(gameStats);
-      if (gameStatsSuffix) {
-        this._applyDisplayNameSuffix(data.uuid, gameStatsSuffix); // 重新挂载后缀，确保复活后的名字颜色被刷新
-      }
-      return;
-    }
-
-    const cachedSuffix = this.cachedRegularStats.get(managedPlayerName);
-    if (cachedSuffix) {
-      this._applyDisplayNameSuffix(data.uuid, cachedSuffix); // 回退到常规后缀时同步刷新名字颜色
-    }
   }
 
   /**
@@ -177,7 +39,6 @@ class TabManager {
           this.api.clearDisplayNameSuffix(data.uuid);
         }
         this.managedPlayers.delete(name);
-        this.cachedRegularStats.delete(name);
         this._clearPendingRetry(name);
       }
     }
@@ -348,32 +209,10 @@ class TabManager {
       return;
     }
 
-    for (const [playerName, data] of this.managedPlayers.entries()) {
-      if (!data?.uuid) continue;
-
-      const suffix = this._resolveDisplaySuffixForManagedPlayer(playerName, data);
-      if (!suffix) continue;
-
-      this._applyDisplayNameSuffix(data.uuid, suffix); // 先清再挂，强制刷新名字颜色状态
+    for (const { uuid, suffix } of this.managedPlayers.values()) {
+      if (!uuid || !suffix) continue;
+      this._applyDisplayNameSuffix(uuid, suffix);
     }
-  }
-
-  /**
-   * 根据当前轮播状态计算玩家应该显示的后缀内容
-   */
-  _resolveDisplaySuffixForManagedPlayer(playerName, data) {
-    if (this.showingGameStats) {
-      const gameStats = this._getGameStatsForEntry(playerName, data);
-      if (this._hasNonZeroEnabledGameStats(gameStats)) {
-        const gameStatsSuffix =
-          this.statsFormatter.formatGameStatsForTab(gameStats);
-        if (gameStatsSuffix) {
-          return gameStatsSuffix;
-        }
-      }
-    }
-
-    return this.cachedRegularStats.get(playerName) || "";
   }
 
   /**
@@ -465,12 +304,12 @@ class TabManager {
       return;
     }
 
-    const managedEntry = this._findManagedPlayerEntry(originalPlayerName);
+    const managedPlayer = this._findManagedPlayerEntry(originalPlayerName)?.data;
     if (
-      !managedEntry?.data ||
-      managedEntry.data.renderToken !== renderToken ||
-      managedEntry.data.uuid !== displayUuid ||
-      String(managedEntry.data.resolvedName || "").toLowerCase() !==
+      !managedPlayer ||
+      managedPlayer.renderToken !== renderToken ||
+      managedPlayer.uuid !== displayUuid ||
+      String(managedPlayer.resolvedName || "").toLowerCase() !==
         resolvedPlayerName.toLowerCase()
     ) {
       return; // 玩家已离开、被重新解析或进入新一轮渲染时丢弃迟到 Ping
@@ -482,13 +321,9 @@ class TabManager {
       stats,
       ping
     );
-    this.cachedRegularStats.set(managedEntry.key, statsSuffix);
-    const displaySuffix = this._resolveDisplaySuffixForManagedPlayer(
-      managedEntry.key,
-      managedEntry.data
-    );
-    if (displaySuffix) {
-      this._applyDisplayNameSuffix(displayUuid, displaySuffix); // 仅更新仍受管的同一玩家，避免迟到 Ping 写回旧局
+    managedPlayer.suffix = statsSuffix;
+    if (statsSuffix) {
+      this._applyDisplayNameSuffix(displayUuid, statsSuffix);
     }
   }
 
@@ -538,7 +373,6 @@ class TabManager {
             this.api.clearDisplayNameSuffix(existingManaged.uuid); // 真实名确认后立即移除旧 Nick 或 unavailable 后缀
           }
           this.managedPlayers.delete(existingManagedEntry.key);
-          this.cachedRegularStats.delete(existingManagedEntry.key); // Denicker 得到真实名称后丢弃旧 Nick 后缀并重新查询战绩
         } else {
           this._clearPendingRetry(originalPlayerName);
           return;
@@ -608,28 +442,12 @@ class TabManager {
         cachedPing
       );
 
-      // Cache the regular stats suffix for alternation
-      this.cachedRegularStats.set(originalPlayerName, statsSuffix);
-
-      // Only set regular stats if not currently showing game stats
-      if (!this.showingGameStats) {
-        this._applyDisplayNameSuffix(playerUuid, statsSuffix); // 首次渲染时也走重建逻辑，避免锁住旧名字颜色
-      } else {
-        const gameStats =
-          this.bwu.inGameTracker.getPlayerStats(originalPlayerName) ||
-          this.bwu.inGameTracker.getPlayerStats(finalNameForStats);
-        if (this._hasNonZeroEnabledGameStats(gameStats)) {
-          const gameStatsSuffix = this.statsFormatter.formatGameStatsForTab(gameStats);
-          this._applyDisplayNameSuffix(playerUuid, gameStatsSuffix || statsSuffix); // 对局后缀优先，同时强制刷新名字颜色
-        } else {
-          this._applyDisplayNameSuffix(playerUuid, statsSuffix); // 无对局数据时回落常规后缀
-        }
-      }
-
+      this._applyDisplayNameSuffix(playerUuid, statsSuffix);
       this.managedPlayers.set(originalPlayerName, {
         type: "auto-stats",
         uuid: playerUuid,
         resolvedName: finalNameForStats,
+        suffix: statsSuffix,
         renderToken, // 同名玩家在当前代次重新渲染后，旧 Ping 也不得覆盖新战绩
       });
       this.startDisplayRefreshLoop(); // 开始周期性重刷，覆盖玩家死亡/复活后的颜色切换
@@ -683,25 +501,12 @@ class TabManager {
           null
         );
 
-        this.cachedRegularStats.set(originalPlayerName, fallbackSuffix);
-        if (!this.showingGameStats) {
-          this._applyDisplayNameSuffix(playerUuid, fallbackSuffix); // 降级渲染时也保持颜色刷新逻辑一致
-        } else {
-          const gameStats =
-            this.bwu.inGameTracker.getPlayerStats(originalPlayerName) ||
-            this.bwu.inGameTracker.getPlayerStats(resolvedName);
-          if (this._hasNonZeroEnabledGameStats(gameStats)) {
-            const gameStatsSuffix = this.statsFormatter.formatGameStatsForTab(gameStats);
-            this._applyDisplayNameSuffix(playerUuid, gameStatsSuffix || fallbackSuffix); // 对局降级状态也统一走重建逻辑
-          } else {
-            this._applyDisplayNameSuffix(playerUuid, fallbackSuffix); // 无对局数据时继续显示降级后缀
-          }
-        }
-
+        this._applyDisplayNameSuffix(playerUuid, fallbackSuffix);
         this.managedPlayers.set(originalPlayerName, {
           type: "auto-stats",
           uuid: playerUuid,
-          resolvedName: resolvedName,
+          resolvedName,
+          suffix: fallbackSuffix,
         });
         this.startDisplayRefreshLoop(); // 降级渲染成功后同样开启周期性刷新
       }
@@ -740,57 +545,6 @@ class TabManager {
     }
 
     return null;
-  }
-
-  _getGameStatsForEntry(managedName, data) {
-    const byOriginal = this.bwu.inGameTracker.getPlayerStats(managedName);
-    if (byOriginal) {
-      return byOriginal;
-    }
-
-    if (data?.resolvedName) {
-      return this.bwu.inGameTracker.getPlayerStats(data.resolvedName);
-    }
-
-    return null;
-  }
-
-  _hasAnyRenderableGameStats() {
-    for (const [managedName, data] of this.managedPlayers.entries()) {
-      const gameStats = this._getGameStatsForEntry(managedName, data);
-      if (this._hasNonZeroEnabledGameStats(gameStats)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  _hasNonZeroEnabledGameStats(gameStats) {
-    if (!gameStats) {
-      return false;
-    }
-
-    const config = this.api.config;
-    if (config.get("inGameTracker.tabShowKills") && Number(gameStats.kills) > 0) {
-      return true;
-    }
-    if (config.get("inGameTracker.tabShowDeaths") && Number(gameStats.deaths) > 0) {
-      return true;
-    }
-    if (
-      config.get("inGameTracker.tabShowFinalKills") &&
-      Number(gameStats.finalKills) > 0
-    ) {
-      return true;
-    }
-    if (
-      config.get("inGameTracker.tabShowBedBreaks") &&
-      Number(gameStats.bedsBroken) > 0
-    ) {
-      return true;
-    }
-
-    return false;
   }
 }
 

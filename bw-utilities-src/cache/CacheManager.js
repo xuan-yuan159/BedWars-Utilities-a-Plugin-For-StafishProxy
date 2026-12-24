@@ -2,7 +2,8 @@ const MAX_PLAYER_STATS_CACHE_ENTRIES = 512; // 长时间运行时最多保留五
 const MAX_PING_CACHE_ENTRIES = 512; // Ping 缓存限制与战绩缓存保持一致
 const MAX_URCHIN_TAG_CACHE_ENTRIES = 512; // Urchin 标签缓存限制与其他远程数据缓存保持一致
 const MAX_UUID_CACHE_ENTRIES = 1024; // UUID 体积较小，允许保留更多玩家映射
-const URCHIN_TAG_CACHE_TTL_MS = 10 * 60 * 1000; // Urchin 标签固定缓存十分钟，降低重复请求
+const PING_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // Ping 缓存固定为两小时
+const URCHIN_TAG_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // Urchin 标签固定缓存两小时，降低重复请求
 
 class CacheManager {
   /**
@@ -12,7 +13,7 @@ class CacheManager {
     this.api = api;
     this.playerStatsCache = new Map();
     this.pingCache = new Map();
-    this.urchinTagCache = new Map(); // 保存十分钟有效的 Urchin 标签结果
+    this.urchinTagCache = new Map(); // 保存两小时有效的 Urchin 标签结果
     this.uuidCache = new Map();
   }
 
@@ -56,11 +57,9 @@ class CacheManager {
   getPing(uuid) {
     const uuidKey = String(uuid || "").replaceAll("-", "").trim().toLowerCase(); // 统一 UUID 格式，避免大小写或连字符拆分同一缓存
     if (!uuidKey) return null;
-    const pingCacheTTL =
-      (this.api.config.get("performance.pingCacheTTL") || 60) * 1000;
     const cached = this.pingCache.get(uuidKey);
 
-    if (cached && Date.now() - cached.timestamp < pingCacheTTL) {
+    if (cached && Date.now() - cached.timestamp < PING_CACHE_TTL_MS) {
       return cached.data;
     }
     if (cached) {
@@ -105,11 +104,15 @@ class CacheManager {
   setUrchinTags(playerName, tags) {
     const lowerCaseName = String(playerName || "").trim().toLowerCase();
     if (!lowerCaseName || !Array.isArray(tags)) return;
+    const normalizedTags = tags.map((tag) => ({
+      ...tag,
+      type: tag?.type || tag?.tag_type, // 统一两套 Urchin 查询路径使用的标签类型字段
+    }));
 
     this._setBoundedCacheEntry(
       this.urchinTagCache,
       lowerCaseName,
-      { data: tags, timestamp: Date.now() },
+      { data: normalizedTags, timestamp: Date.now() },
       MAX_URCHIN_TAG_CACHE_ENTRIES
     ); // 包括空标签列表在内，只缓存有效接口响应
   }
